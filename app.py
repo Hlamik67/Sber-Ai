@@ -10,9 +10,12 @@
 
 Запуск из корня репозитория:
     docker compose up -d
-    streamlit run app.py
+    streamlit run app.py     # сайт для сотрудника
+    python app.py            # проверка трёх способов поиска без экрана (для отчёта)
 """
+import argparse
 import html
+import json
 import logging
 import sys
 import tempfile
@@ -108,15 +111,29 @@ def send(filename: str, data: bytes) -> dict:
 _log = logging.getLogger("screen")
 
 
-def ask(question: str) -> dict:
-    """Вопрос -> связка hybrid_search (Лиза К: поиск по словам + по смыслу). Только поиск, без объяснений.
+# Способы поиска. Экран сотрудника ВСЕГДА использует связку ("hybrid") и способ не выбирает:
+# переключателя на экране нет. "words" и "semantic" нужны только для проверки и отчёта (run_check).
+METHODS = {
+    "words": ("По словам", lambda q, k: search_module.search(q, top_k=k)),
+    "semantic": ("По смыслу", lambda q, k: search_module.semantic_search(q, top_k=k)),
+    "hybrid": ("Связка", lambda q, k: hybrid_search(q, top_k=k)),
+}
+
+
+def ask(question: str, method: str = "hybrid", top_k: int = TOP_K) -> dict:
+    """Вопрос -> выбранный способ поиска. Только поиск, без объяснений.
+
+    method: "hybrid" - связка Лизы К (по умолчанию, её использует экран);
+            "words" - по словам (Лиза Р), "semantic" - по смыслу (Лиза К): только для проверки.
 
     Успех:  {"status": "ok", "results": [{chunk_id, text, file, section, page, score}]}
             results пустой, если ничего не нашлось.
     Ошибка: {"status": "error", "code": str, "message": str}
     """
+    if method not in METHODS:
+        raise ValueError(f"Неизвестный способ поиска: {method}")
     try:
-        found = hybrid_search(question, top_k=TOP_K)
+        found = METHODS[method][1](question, top_k)
     except Exception as e:
         return {"status": "error", "code": "search_failed",
                 "message": f"Поиск не сработал ({type(e).__name__}: {e})."}
@@ -480,76 +497,178 @@ def section_title(number: str, title: str) -> None:
 # ---------------------------------------------------------------------------
 # Экран
 # ---------------------------------------------------------------------------
-st.set_page_config(page_title="Сбер ИИ", page_icon="📄", layout="wide")
-st.markdown(f"<style>{CSS}</style>", unsafe_allow_html=True)
-st.markdown(
-    '<div class="hero"><h1>Ассистент по документам</h1>'
-    '<p>Загрузите документ и задайте вопрос: ответ найдём в документах и покажем, откуда он взят.</p></div>',
-    unsafe_allow_html=True,
-)
+def main() -> None:
+    """Экран сотрудника (запускается только как сайт: streamlit run app.py)."""
+    st.set_page_config(page_title="Сбер ИИ", page_icon="📄", layout="wide")
+    st.markdown(f"<style>{CSS}</style>", unsafe_allow_html=True)
+    st.markdown(
+        '<div class="hero"><h1>Ассистент по документам</h1>'
+        '<p>Загрузите документ и задайте вопрос: ответ найдём в документах и покажем, откуда он взят.</p></div>',
+        unsafe_allow_html=True,
+    )
 
-NOTICE = {lvl: (lambda text, lvl=lvl: notice(lvl, text)) for lvl in ("success", "error", "warning", "info")}
+    NOTICE = {lvl: (lambda text, lvl=lvl: notice(lvl, text)) for lvl in ("success", "error", "warning", "info")}
 
-left, right = st.columns([1, 1.5], gap="large")
+    left, right = st.columns([1, 1.5], gap="large")
 
-# Слева: загрузка. Фрагменты свернуты под стрелкой, поле вопроса справа от этого не сдвигается.
-with left:
-    section_title("1", "Документ")
-    # Ключ загрузчика меняется после каждой отправки: поле очищается, файл из него пропадает.
-    uploader_key = f"uploader_{st.session_state.get('uploader_n', 0)}"
-    uploaded = st.file_uploader("Выберите файл (PDF, DOCX, MD, TXT)", type=ALLOWED, key=uploader_key)
-    if st.button("Отправить", type="primary"):
-        st.session_state["upload"] = process_upload(uploaded)
-        if uploaded is not None:
-            st.session_state["uploader_n"] = st.session_state.get("uploader_n", 0) + 1
-            st.rerun()
+    # Слева: загрузка. Фрагменты свернуты под стрелкой, поле вопроса справа от этого не сдвигается.
+    with left:
+        section_title("1", "Документ")
+        # Ключ загрузчика меняется после каждой отправки: поле очищается, файл из него пропадает.
+        uploader_key = f"uploader_{st.session_state.get('uploader_n', 0)}"
+        uploaded = st.file_uploader("Выберите файл (PDF, DOCX, MD, TXT)", type=ALLOWED, key=uploader_key)
+        if st.button("Отправить", type="primary"):
+            st.session_state["upload"] = process_upload(uploaded)
+            if uploaded is not None:
+                st.session_state["uploader_n"] = st.session_state.get("uploader_n", 0) + 1
+                st.rerun()
 
-    up = st.session_state.get("upload")
-    if up:
-        if up.get("filename"):
-            st.caption(f"Последний отправленный файл: {up['filename']}")
-        for level, text in up["messages"]:
-            NOTICE[level](text)
+        up = st.session_state.get("upload")
+        if up:
+            if up.get("filename"):
+                st.caption(f"Последний отправленный файл: {up['filename']}")
+            for level, text in up["messages"]:
+                NOTICE[level](text)
 
-    db_box()
+        db_box()
 
-    if up and up["chunks"]:
-        with st.expander(f"Показать нарезанные фрагменты ({len(up['chunks'])})", expanded=False):
-            for c in up["chunks"]:
-                card(c["text"], meta_line(up["filename"], c["section"], c["page"], c["chunk_id"]))
+        if up and up["chunks"]:
+            with st.expander(f"Показать нарезанные фрагменты ({len(up['chunks'])})", expanded=False):
+                for c in up["chunks"]:
+                    card(c["text"], meta_line(up["filename"], c["section"], c["page"], c["chunk_id"]))
 
-# Справа: вопрос и найденные куски.
-with right:
-    section_title("2", "Вопрос")
-    with st.form("ask_form"):
-        question = st.text_input("Ваш вопрос", placeholder="Например: какой срок рассмотрения обращения?")
-        asked = st.form_submit_button("Найти", type="primary")
+    # Справа: вопрос и найденные куски.
+    with right:
+        section_title("2", "Вопрос")
+        with st.form("ask_form"):
+            question = st.text_input("Ваш вопрос", placeholder="Например: какой срок рассмотрения обращения?")
+            asked = st.form_submit_button("Найти", type="primary")
 
-    if asked:
-        first = getattr(search_module, "_semantic_model", None) is None
-        wait = ("Ищем… Первый вопрос после запуска идёт дольше: загружается модель поиска по смыслу."
-                if first else "Ищем…")
-        with st.spinner(wait):
-            st.session_state["answer"] = {
-                "question": question.strip(),
-                "ans": answer_question(question, st.session_state.get("upload")),
-            }
+        if asked:
+            first = getattr(search_module, "_semantic_model", None) is None
+            wait = ("Ищем… Первый вопрос после запуска идёт дольше: загружается модель поиска по смыслу."
+                    if first else "Ищем…")
+            with st.spinner(wait):
+                st.session_state["answer"] = {
+                    "question": question.strip(),
+                    "ans": answer_question(question, st.session_state.get("upload")),
+                }
 
-    ans_state = st.session_state.get("answer")
-    if ans_state:
-        ans = ans_state["ans"]
-        if ans_state["question"]:
-            st.caption(f"Ваш вопрос: «{ans_state['question']}»")
-        if ans["status"] != "found":
-            # Фраза и вид плашки приходят из answer_question(): экран сам ничего не подставляет.
-            r = ans["reason"]
-            notice(r["level"], r["message"], title=r["title"], tag=r["tag"])
-        else:
-            # Один ответ: лучший найденный кусок и откуда он взят. Текст не сочиняется.
-            best = ans["results"][0]
-            st.markdown('<div class="answer-label">Ответ</div>', unsafe_allow_html=True)
-            card(
-                best["text"],
-                source_line(best["file"], best["section"], best["page"], best["chunk_id"]),
-                highlight=True,
-            )
+        ans_state = st.session_state.get("answer")
+        if ans_state:
+            ans = ans_state["ans"]
+            if ans_state["question"]:
+                st.caption(f"Ваш вопрос: «{ans_state['question']}»")
+            if ans["status"] != "found":
+                # Фраза и вид плашки приходят из answer_question(): экран сам ничего не подставляет.
+                r = ans["reason"]
+                notice(r["level"], r["message"], title=r["title"], tag=r["tag"])
+            else:
+                # Один ответ: лучший найденный кусок и откуда он взят. Текст не сочиняется.
+                best = ans["results"][0]
+                st.markdown('<div class="answer-label">Ответ</div>', unsafe_allow_html=True)
+                card(
+                    best["text"],
+                    source_line(best["file"], best["section"], best["page"], best["chunk_id"]),
+                    highlight=True,
+                )
+
+
+# ---------------------------------------------------------------------------
+# Проверка трёх способов без экрана сотрудника.
+#   python app.py                      - прогон data/qa.jsonl по трём способам
+#   python app.py --out result.json    - то же и сохранить подробный результат
+# Запускать из корня проекта; Elasticsearch должен работать, документы корпуса быть в базе.
+# Экран (streamlit run app.py) этим выбором не пользуется: он всегда вызывает связку.
+# ---------------------------------------------------------------------------
+def _share(items: list, key: str) -> str:
+    n = len(items)
+    hits = sum(1 for x in items if x[key])
+    return f"{hits}/{n} ({hits / n:.0%})" if n else "нет данных"
+
+
+def run_check(qa_path: str = "data/qa.jsonl", top_k: int = 5,
+              methods: tuple = ("words", "semantic", "hybrid"), out_path: str | None = None) -> dict:
+    """Прогоняет вопросы из qa.jsonl через каждый способ поиска отдельно.
+
+    Считает, как часто нужный кусок оказывается первым (hit@1) и среди top_k (hit@k),
+    отдельно по тому, как задан вопрос и к какому сценарию он относится.
+    Это быстрая проверка поверх того же кода поиска, который вызывает экран. Официальные
+    метрики для отчёта (precision@k, recall) считает src/eval.py Лизы К.
+    """
+    rows = [json.loads(line) for line in Path(qa_path).read_text(encoding="utf-8").splitlines()
+            if line.strip()]
+    report: dict = {m: [] for m in methods}
+    for m in methods:
+        for row in rows:
+            res = ask(row["question"], method=m, top_k=top_k)
+            if res["status"] != "ok":
+                raise RuntimeError(f"Способ «{METHODS[m][0]}» не сработал на вопросе: {row['question']}")
+            ids = [r["chunk_id"] for r in res["results"]]
+            report[m].append({**row, "found_ids": ids,
+                              "hit_1": bool(ids) and ids[0] == row["chunk_id"],
+                              "hit_k": row["chunk_id"] in ids})
+
+    print(f"\nВопросов: {len(rows)}, top_k = {top_k}\n")
+    print(f"{'Способ':<12}{'hit@1':<16}{'hit@' + str(top_k):<16}")
+    for m in methods:
+        print(f"{METHODS[m][0]:<12}{_share(report[m], 'hit_1'):<16}{_share(report[m], 'hit_k'):<16}")
+
+    for field, title in (("wording", "Как задан вопрос"), ("scenario", "Сценарий")):
+        values = sorted({r[field] for r in rows})
+        print(f"\n{title} (hit@{top_k}):")
+        print(f"{'':<12}" + "".join(f"{v:<24}" for v in values))
+        for m in methods:
+            cells = [_share([x for x in report[m] if x[field] == v], "hit_k") for v in values]
+            print(f"{METHODS[m][0]:<12}" + "".join(f"{c:<24}" for c in cells))
+
+    for m in methods:
+        misses = [x for x in report[m] if not x["hit_k"]]
+        print(f"\n{METHODS[m][0]}: не нашёл нужный кусок в {len(misses)} из {len(rows)}")
+        for x in misses:
+            got = ", ".join(x["found_ids"][:3]) or "ничего не найдено"
+            print(f"  - [{x['wording']}] {x['question']}\n      ожидался {x['chunk_id']}, найдено: {got}")
+
+    if out_path:
+        Path(out_path).write_text(
+            json.dumps({"top_k": top_k, "results": report}, ensure_ascii=False, indent=2),
+            encoding="utf-8")
+        print(f"\nПодробный результат сохранён: {out_path}")
+    return report
+
+
+def cli(argv: list | None = None) -> None:
+    # Тише: без строки на каждый запрос к базе и без полос загрузки (остаются только итоги).
+    logging.getLogger().setLevel(logging.WARNING)
+    parser = argparse.ArgumentParser(
+        description="Проверка трёх способов поиска (по словам, по смыслу, связка) без экрана.")
+    parser.add_argument("--qa", default="data/qa.jsonl", help="файл с вопросами (по умолчанию data/qa.jsonl)")
+    parser.add_argument("--top-k", type=int, default=5, help="сколько кусков брать у каждого способа")
+    parser.add_argument("--methods", default="words,semantic,hybrid",
+                        help="какие способы запускать через запятую: words, semantic, hybrid")
+    parser.add_argument("--out", default=None, help="сохранить подробный результат в JSON-файл")
+    args = parser.parse_args(argv)
+    methods = tuple(m.strip() for m in args.methods.split(",") if m.strip())
+    unknown = [m for m in methods if m not in METHODS]
+    if unknown:
+        parser.error(f"неизвестные способы: {', '.join(unknown)}")
+    run_check(args.qa, args.top_k, methods, args.out)
+
+
+def _running_in_streamlit() -> bool:
+    """True, если файл запущен как сайт (streamlit run app.py), False при python app.py или импорте."""
+    try:
+        from streamlit.runtime.scriptrunner import get_script_run_ctx
+        try:
+            ctx = get_script_run_ctx(suppress_warning=True)  # без предупреждения "missing ScriptRunContext"
+        except TypeError:  # старые версии Streamlit без этого параметра
+            ctx = get_script_run_ctx()
+        return ctx is not None
+    except Exception:
+        return False
+
+
+if _running_in_streamlit():
+    main()          # сайт: экран сотрудника, один ответ из связки
+elif __name__ == "__main__":
+    cli()           # python app.py: проверка без экрана
