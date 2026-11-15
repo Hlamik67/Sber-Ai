@@ -137,8 +137,7 @@ def reset_semantic_cache():
     _chunks_data = []
     _chunks_embeddings = None
     print("Кэш семантического поиска сброшен.")
-
-def semantic_search(query: str, top_k: int = 5, threshold: float = 0.75) -> list[SearchResult]:
+def semantic_search(query: str, top_k: int = 5, threshold: float = 0.78) -> list[SearchResult]:
     """Поиск по смыслу с порогом отсечения."""
     load_embeddings()
     if len(_chunks_data) == 0:
@@ -168,7 +167,7 @@ def semantic_search(query: str, top_k: int = 5, threshold: float = 0.75) -> list
             score=float(similarities[idx])
         ))
     return results
-
+    
 # гибридный поиск
 def hybrid_search(query: str, top_k: int = 5) -> list[SearchResult]:
     """Связка: берет результаты от поиска по словам и по смыслу, объединяет их через RRF."""
