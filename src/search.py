@@ -167,12 +167,17 @@ def semantic_search(query: str, top_k: int = 5, threshold: float = 0.78) -> list
             score=float(similarities[idx])
         ))
     return results
-    
+
 # гибридный поиск
 def hybrid_search(query: str, top_k: int = 5) -> list[SearchResult]:
     """Связка: берет результаты от поиска по словам и по смыслу, объединяет их через RRF."""
     words_results = search(query, top_k=top_k*2)
     sem_results = semantic_search(query, top_k=top_k*2)
+    
+    # ГЛАВНЫЙ ФИКС: Если поиск по смыслу отсек вопрос (вернул пустоту),
+    # значит вопрос не по теме. Возвращаем пустоту, игнорируя поиск по словам.
+    if len(sem_results) == 0:
+        return []
     
     rrf_scores = {}
     chunk_map = {}
