@@ -5,13 +5,12 @@ import sys
 # Добавляем текущую директорию в пути импорта
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-# Импортируем функции поиска (без гибрида, так как для него будет заглушка)
+# Импортируем функции поиска
 try:
     from search import search as word_search, semantic_search, hybrid_search
 except ImportError as e:
     print(f"Ошибка импорта из search.py: {e}")
 
-# Путь к файлу с вопросами
 QA_FILE = "data/qa.jsonl" 
 K = 3
 
@@ -19,7 +18,6 @@ def load_questions():
     if not os.path.exists(QA_FILE):
         print(f"Ошибка: Не могу найти файл {QA_FILE}")
         return []
-
     questions = []
     with open(QA_FILE, 'r', encoding='utf-8-sig') as f:
         for line_num, line in enumerate(f, 1):
@@ -33,51 +31,50 @@ def load_questions():
     return questions
 
 # --- ОБЕРТКИ ДЛЯ ФУНКЦИЙ ПОИСКА ---
-
 def search_by_words(query: str, k: int) -> list[str]:
     try:
-        results = word_search(query, top_k=k)
-        return [res.chunk_id for res in results]
+        return [res.chunk_id for res in word_search(query, top_k=k)]
     except Exception as e:
         print(f"Ошибка поиска по словам: {e}")
         return []
 
 def search_by_semantic(query: str, k: int) -> list[str]:
     try:
-        results = semantic_search(query, top_k=k)
-        return [res.chunk_id for res in results]
+        return [res.chunk_id for res in semantic_search(query, top_k=k)]
     except Exception as e:
         print(f"Ошибка семантического поиска: {e}")
         return []
 
 def search_hybrid(query: str, k: int) -> list[str]:
     try:
-        results = hybrid_search(query, top_k=k)
-        return [res.chunk_id for res in results]
+        return [res.chunk_id for res in hybrid_search(query, top_k=k)]
     except Exception as e:
         print(f"Ошибка гибридного поиска: {e}")
         return []
 
-# --- МЕТРИКИ ---
-
+# --- ПОДСЧЕТ МЕТРИК ---
 def evaluate_method(search_func, questions: list[dict], k: int, method_name: str):
     print(f"\n--- Оценка метода: {method_name} ---")
     
     total_queries = 0
     sum_precision = 0.0
     sum_recall = 0.0
+    hits_at_1 = 0
     
     for i, item in enumerate(questions, 1):
         query = item.get("question", "")
         correct_id = item.get("chunk_id", "")
         
         if not correct_id:
-            print(f"[{i}] Пропуск: нет правильного chunk_id для вопроса '{query[:40]}...'")
             continue
             
         total_queries += 1
         found_ids = search_func(query, k)
         
+        # Подсчет Hit@1
+        if len(found_ids) > 0 and found_ids[0] == correct_id:
+            hits_at_1 += 1
+
         if correct_id in found_ids:
             precision = 1.0 / k
             recall = 1.0
@@ -89,23 +86,18 @@ def evaluate_method(search_func, questions: list[dict], k: int, method_name: str
             
         sum_precision += precision
         sum_recall += recall
-        
         print(f"[{i}] {status} | Вопрос: {query[:50]}...")
-        if status == "Промах":
-            print(f"    Ожидался ID: {correct_id}")
-            print(f"    Получены ID: {found_ids}")
             
     if total_queries == 0:
-        print("Нет вопросов для оценки.")
-        return
+        return None
         
     avg_precision = sum_precision / total_queries
     avg_recall = sum_recall / total_queries
+    hit1_rate = hits_at_1 / total_queries
     
-    print(f"\nРезультаты для '{method_name}':")
-    print(f"Всего вопросов оценено: {total_queries}")
-    print(f"Precision@{k}: {avg_precision:.4f}")
-    print(f"Recall@{k}: {avg_recall:.4f}")
+    print(f"Результат: Hit@1 = {hit1_rate:.4f} | Precision@{k} = {avg_precision:.4f} | Recall@{k} = {avg_recall:.4f}")
+    
+    return {"method": method_name, "hit1": hit1_rate, "precision": avg_precision, "recall": avg_recall}
 
 def main():
     print("Запуск оценки качества поиска (eval.py)")
@@ -113,13 +105,25 @@ def main():
     print(f"Загружено вопросов: {len(questions)}")
     
     methods = [
-        ("Поиск по словам (Elasticsearch)", search_by_words),
-        ("Поиск по смыслу (e5)", search_by_semantic),
-        ("Гибридный поиск (связка)", search_hybrid)
+        ("Поиск по словам", search_by_words),
+        ("Поиск по смыслу", search_by_semantic),
+        ("Гибридный поиск", search_hybrid)
     ]
     
+    results_table = []
     for method_name, search_func in methods:
-        evaluate_method(search_func, questions, K, method_name)
+        res = evaluate_method(search_func, questions, K, method_name)
+        if res:
+            results_table.append(res)
+            
+    # Сохранение честной таблицы в файл отчета
+    with open("report/final.md", "a", encoding="utf-8") as f:
+        f.write("\n\n### Результаты eval.py (Лиза К)\n")
+        f.write("| Метод | Hit@1 | Precision@3 | Recall@3 |\n")
+        f.write("|---|---|---|---|\n")
+        for r in results_table:
+            f.write(f"| {r['method']} | {r['hit1']:.4f} | {r['precision']:.4f} | {r['recall']:.4f} |\n")
+    print("\nТаблица успешно добавлена в файл report/final.md!")
 
 if __name__ == "__main__":
     main()
