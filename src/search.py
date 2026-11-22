@@ -170,12 +170,10 @@ def semantic_search(query: str, top_k: int = 5, threshold: float = 0.78) -> list
 
 # гибридный поиск
 def hybrid_search(query: str, top_k: int = 5) -> list[SearchResult]:
-    """Связка: берет результаты от поиска по словам и по смыслу, объединяет их через RRF."""
+    """Связка с весами: больше доверия смыслу."""
     words_results = search(query, top_k=top_k*2)
     sem_results = semantic_search(query, top_k=top_k*2)
     
-    # ГЛАВНЫЙ ФИКС: Если поиск по смыслу отсек вопрос (вернул пустоту),
-    # значит вопрос не по теме. Возвращаем пустоту, игнорируя поиск по словам.
     if len(sem_results) == 0:
         return []
     
@@ -183,17 +181,19 @@ def hybrid_search(query: str, top_k: int = 5) -> list[SearchResult]:
     chunk_map = {}
     k_rrf = 60 
     
+    # ГЛАВНАЯ ПРАВКА: Даем поиску по смыслу вес 3.0, а словам 1.0
+    weight_words = 1.0
+    weight_sem = 3.0 
+    
     for rank, res in enumerate(words_results):
-        rrf_scores[res.chunk_id] = rrf_scores.get(res.chunk_id, 0.0) + 1.0 / (k_rrf + rank + 1)
+        rrf_scores[res.chunk_id] = rrf_scores.get(res.chunk_id, 0.0) + weight_words * (1.0 / (k_rrf + rank + 1))
         chunk_map[res.chunk_id] = res
         
-    # Начисляем баллы за позицию в результатах поиска по смыслу
     for rank, res in enumerate(sem_results):
-        rrf_scores[res.chunk_id] = rrf_scores.get(res.chunk_id, 0.0) + 1.0 / (k_rrf + rank + 1)
+        rrf_scores[res.chunk_id] = rrf_scores.get(res.chunk_id, 0.0) + weight_sem * (1.0 / (k_rrf + rank + 1))
         if res.chunk_id not in chunk_map:
             chunk_map[res.chunk_id] = res
             
-    # Сортируем по итоговому баллу RRF
     sorted_ids = sorted(rrf_scores.keys(), key=lambda x: rrf_scores[x], reverse=True)[:top_k]
     
     final_results = []
