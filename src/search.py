@@ -137,7 +137,7 @@ def reset_semantic_cache():
     _chunks_data = []
     _chunks_embeddings = None
     print("Кэш семантического поиска сброшен.")
-def semantic_search(query: str, top_k: int = 5, threshold: float = 0.78) -> list[SearchResult]:
+def semantic_search(query: str, top_k: int = 5, threshold: float = 0.79) -> list[SearchResult]:
     """Поиск по смыслу с порогом отсечения."""
     load_embeddings()
     if len(_chunks_data) == 0:
@@ -170,10 +170,12 @@ def semantic_search(query: str, top_k: int = 5, threshold: float = 0.78) -> list
 
 # гибридный поиск
 def hybrid_search(query: str, top_k: int = 5) -> list[SearchResult]:
-    """Связка с весами: больше доверия смыслу."""
+    """Связка с жестким отсечением мусора."""
     words_results = search(query, top_k=top_k*2)
     sem_results = semantic_search(query, top_k=top_k*2)
     
+    # ГЛАВНОЕ ИСПРАВЛЕНИЕ: Если семантика ничего не нашла (или лучший результат ниже порога),
+    # значит вопрос не по теме. Возвращаем пустоту.
     if len(sem_results) == 0:
         return []
     
@@ -181,7 +183,7 @@ def hybrid_search(query: str, top_k: int = 5) -> list[SearchResult]:
     chunk_map = {}
     k_rrf = 60 
     
-    # ГЛАВНАЯ ПРАВКА: Даем поиску по смыслу вес 3.0, а словам 1.0
+    # Веса
     weight_words = 1.0
     weight_sem = 3.0 
     
@@ -202,4 +204,4 @@ def hybrid_search(query: str, top_k: int = 5) -> list[SearchResult]:
         res.score = rrf_scores[cid]
         final_results.append(res)
         
-    return final_results
+    return final_results 

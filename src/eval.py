@@ -35,22 +35,20 @@ def search_by_words(query: str, k: int) -> list[str]:
     try:
         return [res.chunk_id for res in word_search(query, top_k=k)]
     except Exception as e:
-        print(f"Ошибка поиска по словам: {e}")
-        return []
+        # Пробрасываем ошибку выше, чтобы программа поняла, что это сбой
+        raise RuntimeError(f"Техническая ошибка в поиске по словам: {e}")
 
 def search_by_semantic(query: str, k: int) -> list[str]:
     try:
         return [res.chunk_id for res in semantic_search(query, top_k=k)]
     except Exception as e:
-        print(f"Ошибка семантического поиска: {e}")
-        return []
+        raise RuntimeError(f"Техническая ошибка в семантическом поиске: {e}")
 
 def search_hybrid(query: str, k: int) -> list[str]:
     try:
         return [res.chunk_id for res in hybrid_search(query, top_k=k)]
     except Exception as e:
-        print(f"Ошибка гибридного поиска: {e}")
-        return []
+        raise RuntimeError(f"Техническая ошибка в гибридном поиске: {e}")
 
 # --- ПОДСЧЕТ МЕТРИК ---
 def evaluate_method(search_func, questions: list[dict], k: int, method_name: str):
@@ -69,7 +67,13 @@ def evaluate_method(search_func, questions: list[dict], k: int, method_name: str
             continue
             
         total_queries += 1
-        found_ids = search_func(query, k)
+        try:
+            found_ids = search_func(query, k)
+        except RuntimeError as e:
+            print(f"\n[КРИТИЧЕСКАЯ ОШИБКА] Оценка прервана!")
+            print(f"Причина: {e}")
+            print("Таблица метрик НЕ будет сохранена, чтобы не записывать ложные данные.")
+            sys.exit(1) # Останавливаем программу
         
         # Подсчет Hit@1
         if len(found_ids) > 0 and found_ids[0] == correct_id:
