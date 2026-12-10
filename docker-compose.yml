@@ -1,4 +1,7 @@
 # Суть файла: подъём Elasticsearch одной командой. Elasticsearch — это база, в которой лежат нарезанные куски документов и по которой идёт поиск.
+
+# Запуск Elasticsearch, индексации документов и приложения одной командой.
+
 services:
   elasticsearch:
     image: docker.elastic.co/elasticsearch/elasticsearch:8.15.3
@@ -9,7 +12,7 @@ services:
       - xpack.security.http.ssl.enabled=false
       - ES_JAVA_OPTS=-Xms512m -Xmx512m
     ports:
-      - "9200:9200"
+      - "127.0.0.1:9200:9200"
     volumes:
       - esdata:/usr/share/elasticsearch/data
     healthcheck:
@@ -19,5 +22,33 @@ services:
       retries: 5
     restart: unless-stopped
 
+  indexer:
+    build: .
+    image: sber-ai:local
+    environment:
+      ES_HOST: http://elasticsearch:9200
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    command: ["python", "src/run_all_from_data.py"]
+    restart: "no"
+
+  app:
+    build: .
+    image: sber-ai:local
+    environment:
+      ES_HOST: http://elasticsearch:9200
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+      indexer:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:8501:8501"
+    volumes:
+      - model_cache:/app/models
+    restart: unless-stopped
+
 volumes:
   esdata:
+  model_cache:
