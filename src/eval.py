@@ -116,15 +116,14 @@ def main():
         if res:
             results_table.append(res)
             
-    # Сохранение честной таблицы в файл отчета (перезапись)
-    with open("report/final.md", "w", encoding="utf-8") as f:
-        f.write("<!-- Суть файла: текст отчёта: задача, запуск, экран, корпус, метрики и вывод. -->\n\n")
+    # Сохранение честной таблицы в отдельный файл (чтобы не ломать общий отчет)
+    with open("report/eval_metrics.md", "w", encoding="utf-8") as f:
         f.write("### Результаты eval.py (Лиза К)\n")
         f.write("| Метод | Hit@1 | Precision@3 | Recall@3 |\n")
         f.write("|---|---|---|---|\n")
         for r in results_table:
             f.write(f"| {r['method']} | {r['hit1']:.4f} | {r['precision']:.4f} | {r['recall']:.4f} |\n")
-    print("\nТаблица успешно перезаписана в файл report/final.md!")
+    print("\nТаблица успешно сохранена в файл report/eval_metrics.md!")
 
 if __name__ == "__main__":
     main()
