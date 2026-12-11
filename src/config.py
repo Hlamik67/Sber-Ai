@@ -1,5 +1,6 @@
 """Конфигурация пайплайна ingest."""
 
+import os
 from pathlib import Path
 
 # --- Базовый путь ---
@@ -30,7 +31,7 @@ PDF_HEADING_SIZE_FACTOR = 1.15
 MAX_FILE_SIZE_MB = 50
 
 # --- Elasticsearch ---
-ES_HOST = "http://localhost:9200"
+ES_HOST = os.getenv("ES_HOST", "http://localhost:9200")
 ES_INDEX_NAME = "documents"
 
 # --- Chunking ---
