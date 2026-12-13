@@ -37,3 +37,4 @@ ES_INDEX_NAME = "documents"
 # --- Chunking ---
 CHUNK_SIZE = 400  # символов
 CHUNK_OVERLAP = 0      # перекрытие
+

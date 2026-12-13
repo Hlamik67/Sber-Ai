@@ -253,3 +253,4 @@ def _clean_text(text: str) -> str:
 def _generate_chunk_id(file_hash: str, text: str, position: int) -> str:
     raw_id = f"{file_hash}:{position}:{text}"
     return hashlib.sha256(raw_id.encode('utf-8')).hexdigest()[:16]
+

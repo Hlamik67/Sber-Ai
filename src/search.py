@@ -204,4 +204,5 @@ def hybrid_search(query: str, top_k: int = 5) -> list[SearchResult]:
         res.score = rrf_scores[cid]
         final_results.append(res)
         
-    return final_results 
+    return final_results
+
