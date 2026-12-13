@@ -14,6 +14,7 @@
     python app.py            # проверка трёх способов поиска без экрана (для отчёта)
 """
 import argparse
+import dataclasses
 import html
 import json
 import logging
@@ -54,9 +55,11 @@ def send(filename: str, data: bytes) -> dict:
     Ошибка: {"status": "error", "code": str, "message": str}
     """
     name = Path(filename).name
+    original_name = name  # под этим именем файл должен остаться в базе и в источнике ответа
 
     # ingest у Лизы знает md/pdf/docx. Если txt не поддержан, но md поддержан,
-    # сохраняем txt как md: простой текст обрабатывается как markdown.
+    # читаем txt как md: простой текст обрабатывается как markdown. Это только для чтения:
+    # в базе и в источнике ответа имя остаётся исходным (см. _set_file_name ниже).
     supported = {e.lower() for e in config.SUPPORTED_EXTENSIONS}
     if Path(name).suffix.lower() == ".txt" and ".txt" not in supported and ".md" in supported:
         name = Path(name).stem + ".md"
@@ -71,7 +74,9 @@ def send(filename: str, data: bytes) -> dict:
                         "message": "Не удалось прочитать файл: неподдерживаемый формат, "
                                    "слишком большой размер или ошибка чтения. "
                                    "Подробности смотрите в терминале, где запущен streamlit."}
+            doc = _set_file_name(doc, original_name)  # вернуть .txt вместо .md до нарезки
             chunks = chunk_document(doc)
+            chunks = [_set_file_name(c, original_name) for c in chunks]  # и у каждого куска
     except Exception as e:
         return {"status": "error", "code": "transfer_failed",
                 "message": f"Файл не удалось обработать ({type(e).__name__}: {e})."}
@@ -109,6 +114,24 @@ def send(filename: str, data: bytes) -> dict:
 
 
 _log = logging.getLogger("screen")
+
+
+def _set_file_name(obj, file_name: str):
+    """Вернуть документу или куску исходное имя файла (например, .txt вместо подставленного .md).
+
+    Идентификаторы и нарезку не трогаем: меняется только имя, которое увидит сотрудник.
+    Если объект нельзя изменить (замороженный dataclass), возвращаем его копию с новым именем."""
+    if not hasattr(obj, "file_name") or obj.file_name == file_name:
+        return obj
+    try:
+        obj.file_name = file_name
+        return obj
+    except Exception:
+        try:
+            return dataclasses.replace(obj, file_name=file_name)
+        except Exception:
+            _log.exception("Не удалось вернуть исходное имя файла %s", file_name)
+            return obj
 
 
 # Способы поиска. Экран сотрудника ВСЕГДА использует связку ("hybrid") и способ не выбирает:
@@ -225,6 +248,11 @@ REASONS = {
         "message": "Файл прочитан и нарезан, но записать его в базу не удалось, поэтому искать в нём "
                    "нельзя. Когда база заработает, загрузите файл ещё раз.",
     },
+    "index_missing": {
+        "level": "info", "tag": "База", "title": "База ещё не создана",
+        "message": "Индекс базы пока не создан: документы ещё не загружались. "
+                   "Загрузите документ слева и повторите вопрос.",
+    },
     "db_empty": {
         "level": "info", "tag": "База", "title": "База пока пустая",
         "message": "Искать негде: ни один документ ещё не загружен. "
@@ -263,8 +291,8 @@ def diagnose_empty(question: str, last_upload: dict | None) -> dict:
     """Почему поиск ничего не вернул. Проверки идут по порядку, берется первая сработавшая:
 
     1) база недоступна; 2) последний загруженный файл не прочитался / не сохранился
-    (ошибка при загрузке или не все его куски найдены в индексе); 3) база пустая;
-    4) база работает и не пуста: либо в вопросе нет общих слов с документами,
+    (ошибка при загрузке или не все его куски найдены в индексе); 3) индекса нет совсем;
+    4) индекс есть, но пустой; 5) база работает и не пуста: либо в вопросе нет общих слов с документами,
        либо слова есть, но не вместе в одном куске.
     """
     try:
@@ -283,6 +311,8 @@ def diagnose_empty(question: str, last_upload: dict | None) -> dict:
             if found < len(ids):
                 return REASONS["file_not_indexed"]
 
+        if not index_exists:
+            return REASONS["index_missing"]
         if total == 0:
             return REASONS["db_empty"]
         return REASONS[_words_reason(es, index, question)]
@@ -311,6 +341,26 @@ def diagnose_failure() -> dict:
     return REASONS["search_failed"]
 
 
+def base_state() -> str:
+    """Состояние базы до поиска, без загрузки модели:
+    "unavailable" - Elasticsearch не отвечает; "no_index" - индекса нет совсем;
+    "empty" - индекс есть, документов в нём нет; "ready" - можно искать."""
+    try:
+        es = get_es_client()
+        # короткий таймаут и без повторов: если база выключена, говорим об этом за пару секунд
+        if not es.options(request_timeout=2, max_retries=0).ping():
+            return "unavailable"
+        index = config.ES_INDEX_NAME
+        if not es.indices.exists(index=index):
+            return "no_index"
+        if es.count(index=index)["count"] == 0:
+            return "empty"
+        return "ready"
+    except Exception:
+        _log.exception("Не удалось проверить состояние базы")
+        return "unavailable"
+
+
 def answer_question(question: str, last_upload: dict | None) -> dict:
     """Единая точка для экрана: вопрос -> куски или причина, почему их нет.
 
@@ -320,6 +370,14 @@ def answer_question(question: str, last_upload: dict | None) -> dict:
     question = (question or "").strip()
     if not question:
         return {"status": "error", "results": [], "reason": REASONS["empty_question"]}
+
+    # Сначала смотрим на базу. Если искать заведомо негде, говорим об этом сразу:
+    # поиск не запускается, модель по смыслу не загружается.
+    state = base_state()
+    if state == "unavailable":
+        return {"status": "error", "results": [], "reason": REASONS["db_unavailable"]}
+    if state in ("no_index", "empty"):
+        return {"status": "empty", "results": [], "reason": diagnose_empty(question, last_upload)}
 
     res = ask(question)
     if res["status"] == "error":
@@ -334,14 +392,14 @@ def db_summary() -> dict:
     """Что лежит в базе: сколько кусков и из каких файлов.
 
     {"status": "ok", "total": int, "files": [(имя файла, число кусков), ...]}
-    {"status": "unavailable"}, если база не отвечает.
+    {"status": "no_index"}, если индекса ещё нет; {"status": "unavailable"}, если база не отвечает.
     """
     try:
-        es = get_es_client()
+        es = get_es_client().options(request_timeout=5, max_retries=0)  # без долгих повторов
         resp = es.search(index=config.ES_INDEX_NAME, size=0, track_total_hits=True,
                          aggs={"files": {"terms": {"field": "file_name", "size": 50}}})
     except NotFoundError:  # индекса ещё нет: ничего не загружали
-        return {"status": "ok", "total": 0, "files": []}
+        return {"status": "no_index", "total": 0, "files": []}
     except Exception:
         return {"status": "unavailable"}
     total = resp["hits"]["total"]["value"]
@@ -476,7 +534,9 @@ def notice(level: str, text: str, title: str | None = None, tag: str | None = No
 def db_box() -> None:
     """Строка «что сейчас лежит в базе»: видно, в каких документах идёт поиск."""
     info = db_summary()
-    if info["status"] != "ok":
+    if info["status"] == "no_index":
+        body = "<b>В базе:</b> база ещё не создана, документов нет"
+    elif info["status"] != "ok":
         body = "<b>В базе:</b> база недоступна"
     elif info["total"] == 0:
         body = "<b>В базе:</b> пока нет документов"
