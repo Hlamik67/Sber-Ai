@@ -31,13 +31,14 @@ def chunk_document(
     """
     chunks: list[Chunk] = []
     global_char_offset = 0
-
+    if chunk_size <= 0:
+        raise ValueError("Размер чанка должен быть положительным")
     if doc.pages:
         # --- Ветка для PDF (постранично, без перекрытия) ---
         valid_pages = []
         for page in doc.pages:
             clean_text = _clean_text(page.text)
-            if len(clean_text.strip()) > 50:
+            if clean_text.strip():
                 valid_pages.append((page, clean_text))
 
         for page, page_text in valid_pages:
@@ -59,80 +60,99 @@ def chunk_document(
     return chunks
 
 
-def _split_by_sections(text: str, doc: Document, chunk_size: int) -> list[Chunk]:
-    """Режет текст сначала по заголовкам, затем длинные секции по размеру."""
+def _split_by_sections(
+    text: str,
+    doc: Document,
+    chunk_size: int
+) -> list[Chunk]:
+    """Разбивает текст по разделам с сохранением всего содержимого."""
     chunks = []
-
-    # 1. Находим все заголовки и их позиции в тексте
     header_positions = []
-
+    # 1. Поиск заголовков Markdown
     if doc.file_type == "md":
         current_pos = 0
         for line in text.splitlines(keepends=True):
-            stripped = line.strip()
-            if stripped.startswith("#"):
-                level = len(stripped) - len(stripped.lstrip("#"))
-                title = stripped[level:].strip()
-                if title:
-                    header_positions.append((current_pos, level, title))
-            current_pos += len(line)
-    else:
-        # Для DOCX ищем по списку секций из ingest.py
-        for sec in doc.sections:
-            pos = text.find(sec.title)
-            if pos != -1:
-                header_positions.append((pos, sec.level, sec.title))
-        header_positions.sort(key=lambda x: x[0])
-
-    # 2. Если заголовков нет, режем весь текст просто по размеру
-    if not header_positions:
-        return _split_by_chars(text, chunk_size, doc, [], None, 0)
-
-    # 3. Формируем секции: каждый заголовок + текст до следующего заголовка
-    current_stack = []
-    sections_data = []
-
-    for i, (pos, level, title) in enumerate(header_positions):
-        current_stack = current_stack[:level - 1] + [title]
-
-        start = pos
-        # Конец секции — начало следующего заголовка или конец текста
-        end = header_positions[i+1][0] if i + 1 < len(header_positions) else len(text)
-
-        section_text = text[start:end].strip()
-        if section_text:
-            sections_data.append({
-                "text": section_text,
-                "section_path": list(current_stack),
-                "start_offset": start
-            })
-
-    # 4. Нарезаем каждую секцию
-    for sec in sections_data:
-        # Если секция короткая — оставляем как есть (даже если меньше chunk_size)
-        if len(sec["text"]) <= chunk_size:
-            chunk_id = _generate_chunk_id(doc.file_hash, sec["text"], sec["start_offset"])
-            chunks.append(Chunk(
-                chunk_id=chunk_id,
-                document_id=doc.file_hash,
-                file_name=doc.file_name,
-                text=sec["text"],
-                section_path=sec["section_path"],
-                page_number=None,
-                start_char=sec["start_offset"],
-                end_char=sec["start_offset"] + len(sec["text"])
-            ))
-        else:
-            # Если секция длинная — режем внутри неё, но без перекрытия (overlap)
-            sub_chunks = _split_by_chars(
-                text=sec["text"],
-                chunk_size=chunk_size,
-                doc=doc,
-                section_path=sec["section_path"],
-                page_number=None,
-                start_offset=sec["start_offset"]
+            match = re.match(
+                r"^\s*(#{1,6})\s+(.+?)\s*$",
+                line
             )
-            chunks.extend(sub_chunks)
+            if match:
+                level = len(match.group(1))
+                title = match.group(2).rstrip("#").strip()
+                if title:
+                    header_positions.append(
+                        (current_pos, level, title)
+                    )
+            current_pos += len(line)
+    # 2. Поиск заголовков DOCX
+    else:
+        search_start = 0
+        for sec in doc.sections:
+            pattern = re.compile(
+                r"^" + re.escape(sec.title.strip()) + r"[ \t]*$",
+                re.MULTILINE
+            )
+            match = pattern.search(text, search_start)
+            if match:
+                header_positions.append(
+                    (match.start(), sec.level, sec.title)
+                )
+                search_start = match.end()
+    # 3. Документ без заголовков
+    if not header_positions:
+        return _split_by_chars(
+            text,
+            chunk_size,
+            doc,
+            [],
+            None,
+            0
+        )
+    # 4. Сохранение текста до первого заголовка
+    first_header_pos = header_positions[0][0]
+    if first_header_pos > 0:
+        intro_text = text[:first_header_pos]
+        chunks.extend(
+            _split_by_chars(
+                intro_text,
+                chunk_size,
+                doc,
+                [],
+                None,
+                0
+            )
+        )
+    # 5. Формирование разделов
+    current_stack = []
+    for i, (pos, level, title) in enumerate(header_positions):
+        current_stack = [
+            (saved_level, saved_title)
+            for saved_level, saved_title in current_stack
+            if saved_level < level
+        ]
+        current_stack.append((level, title))
+        start = pos
+        end = (
+            header_positions[i + 1][0]
+            if i + 1 < len(header_positions)
+            else len(text)
+        )
+        section_text = text[start:end]
+        section_path = [
+            saved_title
+            for _, saved_title in current_stack
+        ]
+        # 6. Нарезка текста раздела
+        chunks.extend(
+            _split_by_chars(
+                section_text,
+                chunk_size,
+                doc,
+                section_path,
+                None,
+                start
+            )
+        )
 
     return chunks
 
@@ -145,15 +165,19 @@ def _split_by_chars(
     page_number: Optional[int],
     start_offset: int
 ) -> list[Chunk]:
-    """Режет сплошной текст по размеру БЕЗ перекрытия."""
+    """Режет текст по размеру без перекрытия и потери содержимого."""
+
+    if chunk_size <= 0:
+        raise ValueError("Размер чанка должен быть положительным")
+
     chunks = []
     start = 0
     text_len = len(text)
 
     while start < text_len:
-        end = start + chunk_size
+        end = min(start + chunk_size, text_len)
 
-        # Ищем красивое место для разреза (точка или пробел)
+        # Ищем подходящую границу разбиения
         if end < text_len:
             lookback_start = max(start, end - 300)
             chunk_str = text[lookback_start:end]
@@ -168,14 +192,30 @@ def _split_by_chars(
                 end = lookback_start + cut_idx + 1
             else:
                 space_idx = chunk_str.rfind(' ')
+
                 if space_idx != -1:
-                    end = lookback_start + space_idx
+                    candidate = lookback_start + space_idx
 
-        chunk_text = text[start:end].strip()
+                    if candidate > start:
+                        end = candidate
 
-        # Если кусок не пустой (порог снизили до 10, чтобы заголовки не выкидывались)
-        if chunk_text and len(chunk_text) > 10:
-            chunk_id = _generate_chunk_id(doc.file_hash, chunk_text, start_offset + start)
+        # Защита от отсутствия продвижения
+        if end <= start:
+            end = min(start + chunk_size, text_len)
+
+        raw_text = text[start:end]
+        chunk_text = raw_text.strip()
+
+        # Сохраняем все непустые фрагменты
+        if chunk_text:
+            actual_start = start + len(raw_text) - len(raw_text.lstrip())
+            actual_end = start + len(raw_text.rstrip())
+
+            chunk_id = _generate_chunk_id(
+                doc.file_hash,
+                chunk_text,
+                start_offset + actual_start
+            )
 
             chunks.append(Chunk(
                 chunk_id=chunk_id,
@@ -184,18 +224,13 @@ def _split_by_chars(
                 text=chunk_text,
                 section_path=section_path,
                 page_number=page_number,
-                start_char=start_offset + start,
-                end_char=start_offset + end
+                start_char=start_offset + actual_start,
+                end_char=start_offset + actual_end
             ))
 
-        # Сдвигаем старт вперед без перекрытия
+        # Следующий фрагмент начинается там,
+        # где закончился предыдущий
         start = end
-
-        # Чтобы не обрезать слово в начале нового куска, сдвигаем до пробела
-        if start < text_len:
-            space_idx = text.find(' ', start)
-            if space_idx != -1:
-                start = space_idx + 1
 
     return chunks
 
