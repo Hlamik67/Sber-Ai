@@ -8,8 +8,8 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 # --- Пути ---
-DATA_DIR = BASE_DIR / "data" / "raw"
-# DATA_DIR = BASE_DIR / "data" / "test"
+# DATA_DIR = BASE_DIR / "data" / ""
+DATA_DIR = BASE_DIR / "data" / "test"
 
 # --- Поддерживаемые форматы ---
 SUPPORTED_EXTENSIONS = {".md", ".pdf", ".docx"}
@@ -36,4 +36,5 @@ ES_INDEX_NAME = "documents"
 
 # --- Chunking ---
 CHUNK_SIZE = 400  # символов
-CHUNK_OVERLAP = 80      # символов
+CHUNK_OVERLAP = 0      # перекрытие
+

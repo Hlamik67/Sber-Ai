@@ -74,7 +74,7 @@ def search(query: str, top_k: int = 5) -> list[SearchResult]:
         response = es.search(index=config.ES_INDEX_NAME, body=search_body)
     except Exception as e:
         logger.error("Ошибка поиска в Elasticsearch: %s", e)
-        return []
+        raise RuntimeError("Elasticsearch недоступен") from e
 
     results = []
     for hit in response["hits"]["hits"]:
@@ -94,13 +94,13 @@ def search(query: str, top_k: int = 5) -> list[SearchResult]:
 #Поиск по смыслу
 import os
 import numpy as np
-from sentence_transformers import SentenceTransformer
 
 _semantic_model = None
 _chunks_data = []
 _chunks_embeddings = None
 
 def get_semantic_model():
+    from sentence_transformers import SentenceTransformer
     """Загружает модель в папку models (чтобы не засорять кеш системы)."""
     global _semantic_model
     if _semantic_model is None:
@@ -204,4 +204,5 @@ def hybrid_search(query: str, top_k: int = 5) -> list[SearchResult]:
         res.score = rrf_scores[cid]
         final_results.append(res)
         
-    return final_results 
+    return final_results
+
