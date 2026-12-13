@@ -18,6 +18,7 @@ import dataclasses
 import html
 import json
 import logging
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -39,7 +40,16 @@ from elasticsearch import ConnectionError as ESConnectionError, NotFoundError  #
 logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 
 ALLOWED = ["pdf", "docx", "md", "txt"]
-MAX_MB = getattr(config, "MAX_FILE_SIZE_MB", 20)
+
+# Кнопка загрузчика у Streamlit подписана «Upload», и поменять подпись настройкой нельзя. Ниже стиль,
+# который заменяет её надпись на «Выбрать файл». Он зависит от внутренней разметки Streamlit, поэтому
+# по умолчанию выключен: поставьте True, откройте сайт и посмотрите на кнопку; если вид сломался, верните False.
+RUSSIAN_UPLOAD_BUTTON = False
+_CSS_RU_BUTTON = """
+[data-testid="stFileUploaderDropzone"] button, [data-testid="stFileUploaderDropzone"] button * { font-size: 0 !important; }
+[data-testid="stFileUploaderDropzone"] button::after { content: "Выбрать файл"; font-size: .95rem; }
+"""
+MAX_MB = getattr(config, "MAX_FILE_SIZE_MB", 50)  # то же значение, что в src/config.py
 TOP_K = 5  # сколько кандидатов берет связка; сотруднику показываем один лучший
 
 
@@ -71,15 +81,17 @@ def send(filename: str, data: bytes) -> dict:
             doc = ingest_file(path)  # возвращает Document или None при любой проблеме
             if doc is None:
                 return {"status": "error", "code": "ingest_failed",
-                        "message": "Не удалось прочитать файл: неподдерживаемый формат, "
-                                   "слишком большой размер или ошибка чтения. "
-                                   "Подробности смотрите в терминале, где запущен streamlit."}
+                        "message": "Не удалось прочитать файл: он повреждён или не подходит по формату "
+                                   "либо размеру. Подробности записаны в терминале, "
+                                   "где запущен streamlit."}
             doc = _set_file_name(doc, original_name)  # вернуть .txt вместо .md до нарезки
             chunks = chunk_document(doc)
             chunks = [_set_file_name(c, original_name) for c in chunks]  # и у каждого куска
-    except Exception as e:
+    except Exception:
+        _log.exception("Не удалось обработать файл %s", original_name)
         return {"status": "error", "code": "transfer_failed",
-                "message": f"Файл не удалось обработать ({type(e).__name__}: {e})."}
+                "message": "Не удалось обработать файл. Проверьте, что он не повреждён, и загрузите его "
+                           "ещё раз. Подробности записаны в терминале, где запущен streamlit."}
 
     # Кладем куски в Elasticsearch. Если база недоступна, куски все равно возвращаем,
     # но с явной ошибкой: по плану недели они должны лежать в базе.
@@ -92,10 +104,12 @@ def send(filename: str, data: bytes) -> dict:
             get_es_client().indices.refresh(index=config.ES_INDEX_NAME)
             reset_semantic_cache()  # чтобы новый файл искался и по смыслу
         except ESConnectionError:
-            index_error = ("База недоступна: куски не сохранены. "
-                           "Запущен ли Elasticsearch (docker compose up -d)?")
-        except Exception as e:
-            index_error = f"Куски не удалось сохранить в базу ({type(e).__name__}: {e})."
+            index_error = ("База недоступна: фрагменты не сохранены. Проверьте, что Elasticsearch запущен "
+                           "(docker compose up -d), и отправьте файл снова.")
+        except Exception:
+            _log.exception("Не удалось сохранить фрагменты в базу")
+            index_error = ("Не удалось сохранить фрагменты в базу. Повторите загрузку. "
+                           "Подробности записаны в терминале, где запущен streamlit.")
 
     return {
         "status": "ok",
@@ -105,7 +119,7 @@ def send(filename: str, data: bytes) -> dict:
             {
                 "chunk_id": c.chunk_id,
                 "text": c.text,
-                "section": " / ".join(c.section_path) if c.section_path else "",
+                "section": _section(c.section_path),
                 "page": c.page_number,
             }
             for c in chunks
@@ -114,6 +128,11 @@ def send(filename: str, data: bytes) -> dict:
 
 
 _log = logging.getLogger("screen")
+
+
+def _section(path) -> str:
+    """Путь раздела одной строкой; пустые элементы выбрасываем."""
+    return " / ".join(str(p).strip() for p in (path or []) if str(p).strip())
 
 
 def _set_file_name(obj, file_name: str):
@@ -167,7 +186,7 @@ def ask(question: str, method: str = "hybrid", top_k: int = TOP_K) -> dict:
                 "chunk_id": r.chunk_id,
                 "text": r.text,
                 "file": r.file_name,
-                "section": " / ".join(r.section_path) if r.section_path else "",
+                "section": _section(r.section_path),
                 "page": r.page_number,
                 "score": r.score,
             }
@@ -187,12 +206,24 @@ def process_upload(uploaded) -> dict:
     if uploaded is None:
         return {"messages": [("error", "Файл не выбран. Выберите документ и нажмите «Отправить».")],
                 "chunks": [], "failed": False, "stage": None}
+    suffix = Path(uploaded.name).suffix.lower().lstrip(".")
+    if suffix not in ALLOWED:
+        shown = f".{suffix}" if suffix else "без расширения"
+        return {"messages": [("error", f"Формат файла ({shown}) не поддерживается. "
+                                       "Загрузите документ в формате PDF, DOCX, MD или TXT.")],
+                "chunks": [], "failed": True, "stage": "read", "filename": uploaded.name}
     if uploaded.size == 0:
-        return {"messages": [("error", "Файл пустой.")], "chunks": [], "failed": True,
+        return {"messages": [("error", "Файл пустой. Выберите файл с текстом и отправьте его снова.")], "chunks": [], "failed": True,
                 "stage": "read", "filename": uploaded.name}
     if uploaded.size > MAX_MB * 1024 * 1024:
-        return {"messages": [("error", f"Файл больше {MAX_MB} МБ.")], "chunks": [], "failed": True,
-                "stage": "read", "filename": uploaded.name}
+        size_mb = uploaded.size / (1024 * 1024)
+        return {"messages": [("error", f"Файл слишком большой: {size_mb:.1f} МБ. Допустимо не больше {MAX_MB} МБ. "
+                                       "Обработка не начата: загрузите файл меньшего размера.")],
+                "chunks": [], "failed": True, "stage": "read", "filename": uploaded.name}
+    if base_state() == "unavailable":  # не нарезаем файл, если сохранить его всё равно некуда
+        return {"messages": [("error", "База недоступна: файл не отправлен. Проверьте, что Elasticsearch запущен "
+                                       "(docker compose up -d), и отправьте файл снова.")],
+                "chunks": [], "failed": True, "stage": "index", "filename": uploaded.name}
 
     with st.spinner("Отправляем и нарезаем файл…"):
         res = send(uploaded.name, uploaded.getvalue())
@@ -204,14 +235,14 @@ def process_upload(uploaded) -> dict:
     chunks = res.get("chunks") or []
     filename = res.get("filename", uploaded.name)
     if not chunks:
-        return {"messages": [("warning", "Файл принят, но кусков не получилось. Проверьте, что в документе "
+        return {"messages": [("warning", "Файл принят, но фрагментов не получилось. Проверьте, что в документе "
                                          "есть текст (слишком короткий текст отбрасывается при нарезке).")],
                 "chunks": [], "failed": True, "stage": "read", "filename": filename}
     if res.get("index_error"):
-        messages = [("info", f"Получено кусков: {len(chunks)}"), ("error", res["index_error"])]
+        messages = [("info", f"Получено фрагментов: {len(chunks)}"), ("error", res["index_error"])]
         failed, stage = True, "index"
     else:
-        messages = [("success", f"Готово: получено кусков — {len(chunks)}, сохранено в базе.")]
+        messages = [("success", f"Готово: получено фрагментов — {len(chunks)}, сохранено в базе.")]
         failed, stage = False, None
     return {"messages": messages, "chunks": chunks, "filename": filename,
             "failed": failed, "stage": stage}
@@ -265,7 +296,7 @@ REASONS = {
                    "или уточнить, о чём вопрос.",
     },
     "partial_words": {
-        "level": "warning", "tag": "Поиск", "title": "Слова есть, подходящего куска нет",
+        "level": "warning", "tag": "Поиск", "title": "Слова есть, подходящего фрагмента нет",
         "message": "Отдельные слова вашего вопроса в документах встречаются, но подходящего "
                    "фрагмента не нашлось. Попробуйте спросить короче или другими словами.",
     },
@@ -448,6 +479,9 @@ button[data-testid="stBaseButton-primary"]:hover,
 button[data-testid="stBaseButton-primaryFormSubmit"]:hover {
     background: #0f6b2a !important; border-color: #0f6b2a !important; }
 
+/* Streamlit по умолчанию пишет «Limit 200MB per file»: у проекта лимит другой (MAX_FILE_SIZE_MB),
+   поэтому скрываем эту строку и показываем свою подпись под загрузчиком. */
+[data-testid="stFileUploaderDropzoneInstructions"] { display: none; }
 [data-testid="stFileUploaderDropzone"] { background: var(--tint); border: 1.5px dashed var(--g);
                                          border-radius: 12px; }
 [data-testid="stForm"] { background: var(--tint); border: 1px solid var(--line); border-radius: 14px; }
@@ -462,6 +496,13 @@ div[data-baseweb="input"]:focus-within { border-color: var(--g) !important; }
 .card { background: var(--tint); border: 1px solid var(--line); border-left: 5px solid var(--g);
         border-radius: 12px; padding: .9rem 1.1rem; margin: .6rem 0; }
 .card-text { line-height: 1.55; font-size: .97rem; }
+.card-text p { margin: .25rem 0 .5rem; }
+.card-text ul, .card-text ol { margin: .25rem 0 .5rem 1.2rem; padding: 0; }
+.card-text code { background: var(--tint-strong); border-radius: 4px; padding: 0 .25rem; }
+.md-h { font-weight: 700; color: var(--green-text); margin: .1rem 0 .4rem; }
+.md-h1 { font-size: 1.15rem; }
+.md-h2 { font-size: 1.05rem; }
+.md-h3 { font-size: .98rem; }
 .card-meta { margin-top: .6rem; opacity: .65; font-size: .8rem; }
 .match { display: flex; align-items: center; gap: .7rem; margin-bottom: .6rem; }
 .match-bar { flex: 1; height: 8px; background: var(--tint-strong); border-radius: 999px; overflow: hidden; }
@@ -494,16 +535,110 @@ def esc(text: str) -> str:
     return html.escape(text).replace("\n", "<br>").replace("$", "&#36;")
 
 
+def _clean(value):
+    """Пустые значения и строки None / null не показываем сотруднику."""
+    if value is None:
+        return None
+    text = str(value).strip()
+    return None if text == "" or text.lower() in ("none", "null", "nan") else text
+
+
+def _source_items(file, section, page, chunk_id) -> list:
+    """Откуда взят кусок: файл, раздел, страница (только если она есть у формата), номер куска."""
+    items = [("файл", _clean(file) or "не указан"), ("раздел", _clean(section) or "не указан")]
+    if _clean(page):  # у md / txt / docx страниц нет: такую пустую строку не выводим
+        items.append(("страница", _clean(page)))
+    if _clean(chunk_id):
+        items.append(("номер фрагмента", _clean(chunk_id)))
+    return items
+
+
 def meta_line(file, section, page, chunk_id) -> str:
-    return (f"Файл: {file} · Раздел: {section or 'не указан'} · "
-            f"Страница: {page if page is not None else 'не указана'} · "
-            f"Номер куска: {chunk_id}")
+    return " · ".join(f"{label.capitalize()}: {value}" for label, value in _source_items(file, section, page, chunk_id))
+
+
+def source_line(file, section, page, chunk_id) -> str:
+    """Откуда взят ответ: файл, раздел, страница (если есть), номер куска."""
+    items = _source_items(file, section, page, chunk_id)
+    rest = "".join(f" · {label}: {value}" for label, value in items[1:])
+    return f"Источник: {items[0][1]}{rest}"
+
+
+_RE_BOLD = re.compile(r"\*\*(.+?)\*\*")
+_RE_CODE = re.compile(r"`([^`]+)`")
+_RE_LINK = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
+
+
+def _inline(text: str) -> str:
+    """Строчная разметка (уже экранированного) текста: **жирный**, `код`, [ссылка](адрес)."""
+    text = _RE_LINK.sub(r"\1 (\2)", text)
+    text = _RE_CODE.sub(r"<code>\1</code>", text)
+    text = _RE_BOLD.sub(r"<b>\1</b>", text)
+    return text.replace("$", "&#36;")
+
+
+def md_to_html(text: str) -> str:
+    """Читаемый вид куска: заголовки, абзацы, списки и таблицы без служебных символов Markdown (#, ##, **, -).
+
+    Только отображение: слова и их порядок остаются теми же, что в документе. Любой HTML из документа
+    экранируется. Результат в одной строке, чтобы Markdown на странице его не ломал."""
+    out, para, list_tag = [], [], None
+
+    def flush_para():
+        if para:
+            out.append("<p>" + "<br>".join(para) + "</p>")
+            para.clear()
+
+    def close_list():
+        nonlocal list_tag
+        if list_tag:
+            out.append(f"</{list_tag}>")
+            list_tag = None
+
+    for raw in (text or "").replace("\r\n", "\n").split("\n"):
+        line = raw.strip()
+        if not line:
+            flush_para()
+            close_list()
+            continue
+        heading = re.match(r"^(#{1,6})\s+(.*)$", line)
+        bullet = re.match(r"^[-*+•]\s+(.*)$", line)
+        number = re.match(r"^\d+[.)]\s+(.*)$", line)
+        if heading:
+            flush_para()
+            close_list()
+            level = min(len(heading.group(1)), 3)
+            out.append(f'<div class="md-h md-h{level}">{_inline(html.escape(heading.group(2)))}</div>')
+        elif bullet or number:
+            flush_para()
+            tag = "ul" if bullet else "ol"
+            if list_tag != tag:
+                close_list()
+                out.append(f"<{tag}>")
+                list_tag = tag
+            out.append(f"<li>{_inline(html.escape((bullet or number).group(1)))}</li>")
+        elif re.fullmatch(r"[-*_]{3,}", line):  # горизонтальная линия
+            flush_para()
+            close_list()
+        elif line.startswith("|"):  # строка таблицы: ячейки через « · », строку-разделитель |---| пропускаем
+            if re.fullmatch(r"[|:\-\s]+", line):
+                continue
+            flush_para()
+            close_list()
+            cells = [c.strip() for c in line.strip("|").split("|")]
+            out.append("<p>" + _inline(html.escape(" · ".join(c for c in cells if c))) + "</p>")
+        else:
+            close_list()
+            para.append(_inline(html.escape(line)))
+    flush_para()
+    close_list()
+    return "".join(out)
 
 
 def card(text: str, meta: str, share: float | None = None, label: str = "",
          highlight: bool = False) -> None:
-    """Карточка с текстом куска. HTML держим в одной строке, чтобы Markdown его не ломал.
-    highlight=True: главный ответ (крупнее и ярче)."""
+    """Карточка с текстом куска (Markdown показан как заголовки и списки, без символов #).
+    HTML держим в одной строке, чтобы Markdown его не ломал. highlight=True: главный ответ."""
     bar = ""
     if share is not None:
         bar = (f'<div class="match"><div class="match-bar"><div class="match-fill" '
@@ -511,16 +646,10 @@ def card(text: str, meta: str, share: float | None = None, label: str = "",
                f'<span class="match-label">{esc(label)}</span></div>')
     cls = "card card-answer" if highlight else "card"
     st.markdown(
-        f'<div class="{cls}">{bar}<div class="card-text">{esc(text)}</div>'
+        f'<div class="{cls}">{bar}<div class="card-text">{md_to_html(text)}</div>'
         f'<div class="card-meta">{esc(meta)}</div></div>',
         unsafe_allow_html=True,
     )
-
-
-def source_line(file, section, page, chunk_id) -> str:
-    """Откуда взят ответ: файл, раздел, страница."""
-    return (f"Источник: {file} · раздел: {section or 'не указан'} · "
-            f"страница: {page if page is not None else 'не указана'} · номер куска: {chunk_id}")
 
 
 def notice(level: str, text: str, title: str | None = None, tag: str | None = None) -> None:
@@ -544,8 +673,8 @@ def db_box() -> None:
         files = info["files"]
         names = ", ".join(f"{esc(str(n))} ({c})" for n, c in files[:8])
         more = f" и ещё {len(files) - 8}" if len(files) > 8 else ""
-        body = (f"<b>В базе сейчас:</b> кусков — {info['total']}. "
-                f"Файлы (кусков в каждом): {names}{more}")
+        body = (f"<b>В базе сейчас:</b> фрагментов — {info['total']}. "
+                f"Файлы (фрагментов в каждом): {names}{more}")
     st.markdown(f'<div class="dbbox">{body}</div>', unsafe_allow_html=True)
 
 
@@ -560,7 +689,7 @@ def section_title(number: str, title: str) -> None:
 def main() -> None:
     """Экран сотрудника (запускается только как сайт: streamlit run app.py)."""
     st.set_page_config(page_title="Сбер ИИ", page_icon="📄", layout="wide")
-    st.markdown(f"<style>{CSS}</style>", unsafe_allow_html=True)
+    st.markdown(f"<style>{CSS}{_CSS_RU_BUTTON if RUSSIAN_UPLOAD_BUTTON else ''}</style>", unsafe_allow_html=True)
     st.markdown(
         '<div class="hero"><h1>Ассистент по документам</h1>'
         '<p>Загрузите документ и задайте вопрос: ответ найдём в документах и покажем, откуда он взят.</p></div>',
@@ -576,7 +705,8 @@ def main() -> None:
         section_title("1", "Документ")
         # Ключ загрузчика меняется после каждой отправки: поле очищается, файл из него пропадает.
         uploader_key = f"uploader_{st.session_state.get('uploader_n', 0)}"
-        uploaded = st.file_uploader("Выберите файл (PDF, DOCX, MD, TXT)", type=ALLOWED, key=uploader_key)
+        uploaded = st.file_uploader("Выберите файл (PDF, DOCX, MD, TXT)", key=uploader_key)
+        st.caption(f"Форматы: PDF, DOCX, MD, TXT. Максимальный размер файла: {MAX_MB} МБ.")
         if st.button("Отправить", type="primary"):
             st.session_state["upload"] = process_upload(uploaded)
             if uploaded is not None:
@@ -647,6 +777,23 @@ def _share(items: list, key: str) -> str:
     return f"{hits}/{n} ({hits / n:.0%})" if n else "нет данных"
 
 
+def _check_ids(rows: list) -> None:
+    """Как src/eval.py: если эталонных номеров кусков нет в базе, цифры были бы нулями не из-за поиска.
+    Тогда проверку останавливаем и называем номера вопросов."""
+    ids = sorted({r["chunk_id"] for r in rows})
+    try:
+        es = get_es_client()
+        found = {h["_id"] for h in es.search(index=config.ES_INDEX_NAME, query={"ids": {"values": ids}},
+                                             size=len(ids), source=False)["hits"]["hits"]}
+    except Exception as e:
+        raise RuntimeError(f"База не ответила, проверка остановлена ({type(e).__name__}: {e}).") from e
+    missing = [(n, r["chunk_id"]) for n, r in enumerate(rows, 1) if r["chunk_id"] not in found]
+    if missing:
+        lines = "\n".join(f"  вопрос №{n}: {cid}" for n, cid in missing[:10])
+        raise RuntimeError(f"Эталонных номеров кусков нет в базе: {len(missing)} из {len(rows)} вопросов. "
+                           f"Таблица не строится: она показала бы не качество поиска, а несовпадение номеров.\n{lines}")
+
+
 def run_check(qa_path: str = "data/qa.jsonl", top_k: int = 5,
               methods: tuple = ("words", "semantic", "hybrid"), out_path: str | None = None) -> dict:
     """Прогоняет вопросы из qa.jsonl через каждый способ поиска отдельно.
@@ -656,8 +803,9 @@ def run_check(qa_path: str = "data/qa.jsonl", top_k: int = 5,
     Это быстрая проверка поверх того же кода поиска, который вызывает экран. Официальные
     метрики для отчёта (precision@k, recall) считает src/eval.py Лизы К.
     """
-    rows = [json.loads(line) for line in Path(qa_path).read_text(encoding="utf-8").splitlines()
-            if line.strip()]
+    rows = [json.loads(line) for line in Path(qa_path).read_text(encoding="utf-8-sig").splitlines()
+            if line.strip() and not line.strip().startswith("#")]
+    _check_ids(rows)
     report: dict = {m: [] for m in methods}
     for m in methods:
         for row in rows:
@@ -669,7 +817,9 @@ def run_check(qa_path: str = "data/qa.jsonl", top_k: int = 5,
                               "hit_1": bool(ids) and ids[0] == row["chunk_id"],
                               "hit_k": row["chunk_id"] in ids})
 
-    print(f"\nВопросов: {len(rows)}, top_k = {top_k}\n")
+    print(f"\nВопросов: {len(rows)}, top_k = {top_k}")
+    print("Для сравнения с src/eval.py (там K = 3) запускайте с --top-k 3: тогда hit@1 и hit@3 "
+          "совпадают с его Hit@1 и Recall@3. Цифры при разных K нельзя считать одинаковыми.\n")
     print(f"{'Способ':<12}{'hit@1':<16}{'hit@' + str(top_k):<16}")
     for m in methods:
         print(f"{METHODS[m][0]:<12}{_share(report[m], 'hit_1'):<16}{_share(report[m], 'hit_k'):<16}")
@@ -712,7 +862,11 @@ def cli(argv: list | None = None) -> None:
     unknown = [m for m in methods if m not in METHODS]
     if unknown:
         parser.error(f"неизвестные способы: {', '.join(unknown)}")
-    run_check(args.qa, args.top_k, methods, args.out)
+    try:
+        run_check(args.qa, args.top_k, methods, args.out)
+    except RuntimeError as e:
+        print(f"\n[ОШИБКА] {e}")
+        sys.exit(1)
 
 
 def _running_in_streamlit() -> bool:
