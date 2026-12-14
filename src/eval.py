@@ -2,7 +2,6 @@ import json
 import os
 import sys
 
-# Добавляем текущую директорию в пути импорта
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 try:
@@ -13,60 +12,79 @@ except ImportError as e:
     print(f"Ошибка импорта: {e}")
     sys.exit(1)
 
-QA_FILE = "data/qa.jsonl" 
+QA_FILE = "data/qa.jsonl"
 K = 3
 
 def load_questions():
     if not os.path.exists(QA_FILE):
         print(f"Критическая ошибка: Файл {QA_FILE} не найден.")
-        return []
-    
+        sys.exit(1)
+
     questions = []
-    with open(QA_FILE, 'r', encoding='utf-8-sig') as f:
+    with open(QA_FILE, "r", encoding="utf-8-sig") as f:
         for line_num, line in enumerate(f, 1):
             line = line.strip()
-            if not line or line.startswith('#'):
+            if not line or line.startswith("#"):
                 continue
             try:
                 q = json.loads(line)
-                # Проверка обязательных полей
-                if not q.get("question") or not q.get("chunk_id"):
-                    print(f"Критическая ошибка: В строке {line_num} пустой вопрос или chunk_id.")
-                    return []
-                questions.append(q)
             except json.JSONDecodeError:
                 print(f"Критическая ошибка: Неверный JSON на строке {line_num}.")
-                return []
+                sys.exit(1)
+
+            if not isinstance(q, dict):
+                print(f"Критическая ошибка: Запись на строке {line_num} не является словарём.")
+                sys.exit(1)
+
+            question = q.get("question")
+            chunk_id = q.get("chunk_id")
+
+            if not isinstance(question, str) or not question.strip():
+                print(f"Критическая ошибка: Пустой или некорректный вопрос на строке {line_num}.")
+                sys.exit(1)
+
+            if not isinstance(chunk_id, str) or not chunk_id.strip():
+                print(f"Критическая ошибка: Пустой или некорректный chunk_id на строке {line_num}.")
+                sys.exit(1)
+
+            questions.append(q)
+
+    if not questions:
+        print("Критическая ошибка: Файл qa.jsonl пуст.")
+        sys.exit(1)
+
     return questions
 
 def check_index_ids(questions):
-    """Проверяет, что все chunk_id из qa.jsonl существуют в базе."""
     print("Предварительная проверка эталонных ID в Elasticsearch...")
     try:
         es = Elasticsearch(config.ES_HOST)
-        # Проверяем, что база вообще отвечает
         if not es.ping():
-            raise ConnectionError("Elasticsearch недоступен.")
-            
-        missing_ids = []
-        for q in questions:
-            cid = q['chunk_id']
+            print("[КРИТИЧЕСКАЯ ОШИБКА] Elasticsearch недоступен.")
+            sys.exit(1)
+
+        missing = []
+        for i, q in enumerate(questions, 1):
+            cid = q["chunk_id"]
             res = es.search(index=config.ES_INDEX_NAME, body={"query": {"match": {"chunk_id": cid}}})
             if len(res["hits"]["hits"]) == 0:
-                missing_ids.append((q['question'][:30], cid))
-                
-        if missing_ids:
-            print(f"\n[КРИТИЧЕСКАЯ ОШИБКА] Найдено {len(missing_ids)} эталонных ID, которых нет в базе!")
-            print("Вероятно, изменился алгоритм нарезки (CRLF/LF). Оценка остановлена.")
-            for text, cid in missing_ids[:5]:
-                print(f"  - Вопрос: '{text}...' -> Отсутствует ID: {cid}")
-            if len(missing_ids) > 5:
-                print("  ... и другие.")
-            return False
+                missing.append((i, q["question"], cid))
+
+        if missing:
+            unique_missing = {cid for _, _, cid in missing}
+            print(f"\n[КРИТИЧЕСКАЯ ОШИБКА] Проблемных вопросов: {len(missing)}; уникальных отсутствующих ID: {len(unique_missing)}")
+            print("Причина: различия окончаний строк (CRLF/LF) влияют на хеш файла и, следовательно, на chunk_id.")
+            print("Оценка остановлена. Файл report/eval_metrics.md не изменён.\n")
+            for num, question, cid in missing:
+                print(f"  - Вопрос №{num}: '{question[:60]}...' -> отсутствует ID: {cid}")
+            sys.exit(1)
+
         return True
+    except SystemExit:
+        raise
     except Exception as e:
         print(f"[КРИТИЧЕСКАЯ ОШИБКА] Проблема с Elasticsearch: {e}")
-        return False
+        sys.exit(1)
 
 def search_by_words(query: str, k: int) -> list[str]:
     try:
@@ -86,18 +104,18 @@ def search_hybrid(query: str, k: int) -> list[str]:
     except Exception as e:
         raise RuntimeError(f"Сбой гибридного поиска: {e}")
 
-def evaluate_method(search_func, questions: list[dict], k: int, method_name: str):
+def evaluate_method(search_func, questions, k, method_name):
     print(f"\n--- Оценка метода: {method_name} ---")
     total_queries = 0
     sum_precision = 0.0
     sum_recall = 0.0
     hits_at_1 = 0
-    
+
     for i, item in enumerate(questions, 1):
-        query = item.get("question", "")
-        correct_id = item.get("chunk_id", "")
-        
+        query = item["question"]
+        correct_id = item["chunk_id"]
         total_queries += 1
+
         try:
             found_ids = search_func(query, k)
         except RuntimeError as e:
@@ -105,11 +123,14 @@ def evaluate_method(search_func, questions: list[dict], k: int, method_name: str
             print(f"Причина: {e}")
             print("Таблица метрик НЕ будет сохранена.")
             sys.exit(1)
-        
-        if len(found_ids) > 0 and found_ids[0] == correct_id:
+
+        # Ограничиваем выдачу первыми K результатами
+        found_top = found_ids[:k]
+
+        if len(found_top) > 0 and found_top[0] == correct_id:
             hits_at_1 += 1
 
-        if correct_id in found_ids:
+        if correct_id in found_top:
             precision = 1.0 / k
             recall = 1.0
             status = "Попадание"
@@ -117,47 +138,39 @@ def evaluate_method(search_func, questions: list[dict], k: int, method_name: str
             precision = 0.0
             recall = 0.0
             status = "Промах"
-            
+
         sum_precision += precision
         sum_recall += recall
         print(f"[{i}] {status} | Вопрос: {query[:50]}...")
-            
+
     if total_queries == 0:
         return None
-        
+
     avg_precision = sum_precision / total_queries
     avg_recall = sum_recall / total_queries
     hit1_rate = hits_at_1 / total_queries
-    
+
     print(f"Результат: Hit@1 = {hit1_rate:.4f} | Precision@{k} = {avg_precision:.4f} | Recall@{k} = {avg_recall:.4f}")
     return {"method": method_name, "hit1": hit1_rate, "precision": avg_precision, "recall": avg_recall}
 
 def main():
     print("Запуск оценки качества поиска (eval.py)")
     questions = load_questions()
-    if not questions:
-        print("Оценка остановлена из-за ошибок в qa.jsonl.")
-        return
-        
     print(f"Загружено вопросов: {len(questions)}")
-    
-    # Проверяем ID перед оценкой
-    if not check_index_ids(questions):
-        print("\nОценка НЕ выполнена. Файл report/eval_metrics.md не изменен.")
-        return
-    
+    check_index_ids(questions)
+
     methods = [
         ("Поиск по словам", search_by_words),
         ("Поиск по смыслу", search_by_semantic),
         ("Гибридный поиск", search_hybrid)
     ]
-    
+
     results_table = []
     for method_name, search_func in methods:
         res = evaluate_method(search_func, questions, K, method_name)
         if res:
             results_table.append(res)
-            
+
     with open("report/eval_metrics.md", "w", encoding="utf-8") as f:
         f.write("### Результаты eval.py (Лиза К)\n")
         f.write("| Метод | Hit@1 | Precision@3 | Recall@3 |\n")
