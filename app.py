@@ -36,6 +36,7 @@ from index import index_chunks  # noqa: E402
 import search as search_module  # noqa: E402
 from search import hybrid_search, get_es_client  # noqa: E402
 from elasticsearch import ConnectionError as ESConnectionError, NotFoundError  # noqa: E402
+import hashlib
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 
@@ -87,6 +88,10 @@ def send(filename: str, data: bytes) -> dict:
             doc = _set_file_name(doc, original_name)  # вернуть .txt вместо .md до нарезки
             chunks = chunk_document(doc)
             chunks = [_set_file_name(c, original_name) for c in chunks]  # и у каждого куска
+            # Стабильный идентификатор загруженного источника
+            source_id = hashlib.sha256(f"upload:{original_name}".encode("utf-8")).hexdigest()
+            for chunk in chunks:
+                chunk.source_id = source_id
     except Exception:
         _log.exception("Не удалось обработать файл %s", original_name)
         return {"status": "error", "code": "transfer_failed",

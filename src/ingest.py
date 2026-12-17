@@ -64,7 +64,13 @@ class Document:
 # Утилиты
 # ============================================================
 def _hash_file(path: Path) -> str:
-    """sha256 файла — для глобальной дедупликации."""
+    """SHA-256 файла с нормализацией окончаний строк Markdown."""
+    if path.suffix.lower() == ".md":
+        raw = path.read_bytes()
+        # Приводим окончания строк к единому формату LF
+        raw = raw.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+        return hashlib.sha256(raw).hexdigest()
+    # Для бинарных форматов PDF и DOCX сохраняем исходное хеширование
     h = hashlib.sha256()
     with path.open("rb") as f:
         for chunk in iter(lambda: f.read(65536), b""):
@@ -267,39 +273,19 @@ def _match_md_heading(line: str) -> Optional[tuple[int, str]]:
 # ============================================================
 
 def _clean_text(text: str) -> str:
-    """Базовая нормализация и очистка от PDF-мусора."""
-    text = re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL)
-
+    """Базовая нормализация с сохранением полезного текста."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = re.sub(
+        r"<!--.*?-->",
+        "",
+        text,
+        flags=re.DOTALL
+    )
     text = unicodedata.normalize("NFKC", text)
     text = text.replace("\u200b", "").replace("\ufeff", "")
     text = text.replace("\xa0", " ")
-
-    # Убираем строки, которые состоят в основном из странных символов (кракозябры)
-    # Если больше 30% символов в строке — это не буквы/цифры/пробелы/знаки препинания, удаляем строку
-    cleaned_lines = []
-    for line in text.split("\n"):
-        line = line.strip()
-        if not line:
-            cleaned_lines.append("")
-            continue
-
-        # Считаем количество "нормальных" символов
-        normal_chars = sum(1 for c in line if c.isalnum() or c in " .,;:!?\"'()-—–/\\")
-        # Если нормальных символов слишком мало, пропускаем строку
-        if len(line) > 0 and (normal_chars / len(line)) < 0.7:
-            continue
-
-        cleaned_lines.append(line)
-
-    text = "\n".join(cleaned_lines)
-
-    # Склеиваем переносы слов (когда слово разорвано переносом строки)
-    text = re.sub(r"(\w+)-\n(\w+)", r"\1\2", text)
-
-    # Схлопываем лишние пробелы и переносы
     text = re.sub(r"[ \t]+", " ", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
-
     return text.strip()
 
 
@@ -441,6 +427,7 @@ def _remove_pdf_headers_footers(pages_data: list[Page]) -> None:
             new_lines.append(line)
 
         page.text = "\n".join(new_lines).strip()
+
 def _extract_pdf(path: Path, file_hash: str) -> Document:
     """Извлечь текст из PDF, обрабатывая колонки и заголовки."""
     doc = pymupdf.open(str(path))
@@ -491,7 +478,10 @@ def _extract_pdf(path: Path, file_hash: str) -> Document:
             )
         )
 
-    _remove_pdf_headers_footers(pages_data)
+    # _remove_pdf_headers_footers(pages_data)
+    # Эвристическое удаление колонтитулов отключено,
+    # чтобы избежать потери полезных данных.
+
     # Собираем полный текст
     full_text = "\n\n".join(p.text for p in pages_data)
     full_text = _clean_text(full_text)

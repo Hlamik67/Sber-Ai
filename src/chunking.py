@@ -9,6 +9,8 @@ from typing import Optional
 
 from ingest import Document
 from config import CHUNK_SIZE
+from pathlib import Path
+import config
 
 @dataclass
 class Chunk:
@@ -20,6 +22,7 @@ class Chunk:
     page_number: Optional[int]
     start_char: int
     end_char: int
+    source_id: str = ""
 
 
 def chunk_document(
@@ -166,14 +169,11 @@ def _split_by_chars(
     start_offset: int
 ) -> list[Chunk]:
     """Режет текст по размеру без перекрытия и потери содержимого."""
-
     if chunk_size <= 0:
         raise ValueError("Размер чанка должен быть положительным")
-
     chunks = []
     start = 0
     text_len = len(text)
-
     while start < text_len:
         end = min(start + chunk_size, text_len)
 
@@ -181,28 +181,23 @@ def _split_by_chars(
         if end < text_len:
             lookback_start = max(start, end - 300)
             chunk_str = text[lookback_start:end]
-
             cut_idx = max(
                 chunk_str.rfind('. '),
                 chunk_str.rfind('.\n'),
                 chunk_str.rfind('\n\n')
             )
-
             if cut_idx != -1:
                 end = lookback_start + cut_idx + 1
             else:
                 space_idx = chunk_str.rfind(' ')
-
                 if space_idx != -1:
                     candidate = lookback_start + space_idx
-
                     if candidate > start:
                         end = candidate
 
         # Защита от отсутствия продвижения
         if end <= start:
             end = min(start + chunk_size, text_len)
-
         raw_text = text[start:end]
         chunk_text = raw_text.strip()
 
@@ -210,13 +205,11 @@ def _split_by_chars(
         if chunk_text:
             actual_start = start + len(raw_text) - len(raw_text.lstrip())
             actual_end = start + len(raw_text.rstrip())
-
             chunk_id = _generate_chunk_id(
                 doc.file_hash,
                 chunk_text,
                 start_offset + actual_start
             )
-
             chunks.append(Chunk(
                 chunk_id=chunk_id,
                 document_id=doc.file_hash,
@@ -225,7 +218,8 @@ def _split_by_chars(
                 section_path=section_path,
                 page_number=page_number,
                 start_char=start_offset + actual_start,
-                end_char=start_offset + actual_end
+                end_char=start_offset + actual_end,
+                source_id = _generate_source_id(doc)
             ))
 
         # Следующий фрагмент начинается там,
@@ -236,18 +230,26 @@ def _split_by_chars(
 
 
 def _clean_text(text: str) -> str:
-    """Базовая очистка: удаляем HTML-комментарии и мусор."""
-    text = re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL)
+    """Минимальная очистка с сохранением полезного текста."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = re.sub(
+        r"<!--.*?-->",
+        "",
+        text,
+        flags=re.DOTALL
+    )
+    return text
 
-    lines = text.split("\n")
-    cleaned = []
-    for line in lines:
-        if re.search(r"\.{4,}", line):
-            continue
-        if re.match(r"^[\s\.\d]+$", line) and len(line) > 10:
-            continue
-        cleaned.append(line)
-    return "\n".join(cleaned)
+
+def _generate_source_id(doc: Document) -> str:
+    """Стабильный идентификатор источника документа."""
+    path = Path(doc.file_path).resolve()
+    try:
+        relative_path = path.relative_to(config.BASE_DIR.resolve())
+        source = relative_path.as_posix()
+    except ValueError:
+        source = path.as_posix()
+    return hashlib.sha256(source.encode("utf-8")).hexdigest()
 
 
 def _generate_chunk_id(file_hash: str, text: str, position: int) -> str:

@@ -8,8 +8,8 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 # --- Пути ---
-# DATA_DIR = BASE_DIR / "data" / ""
-DATA_DIR = BASE_DIR / "data" / "test"
+DATA_DIR = BASE_DIR / "data" / "raw"
+# DATA_DIR = BASE_DIR / "data" / "test"
 
 # --- Поддерживаемые форматы ---
 SUPPORTED_EXTENSIONS = {".md", ".pdf", ".docx"}
