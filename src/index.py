@@ -55,6 +55,29 @@ def create_index_if_not_exists(es: Elasticsearch) -> None:
             logger.error("Ошибка создания индекса: %s", e)
             raise
 
+def check_index_compatibility(es) -> None:
+    """Проверить наличие записей старой версии индекса."""
+
+    result = es.count(
+        index=config.ES_INDEX_NAME,
+        query={
+            "bool": {
+                "must_not": [
+                    {"exists": {"field": "source_id"}}
+                ]
+            }
+        }
+    )
+
+    legacy_count = result["count"]
+
+    if legacy_count > 0:
+        raise RuntimeError(
+            f"В индексе обнаружено {legacy_count} "
+            "устаревших чанков без source_id. "
+            "Необходимо выполнить миграцию "
+            "или чистую переиндексацию."
+        )
 
 def index_chunks(chunks: List[Chunk]) -> None:
     """Записать новые чанки и удалить устаревшие версии."""
@@ -62,6 +85,7 @@ def index_chunks(chunks: List[Chunk]) -> None:
         return
     es = get_es_client()
     create_index_if_not_exists(es)
+    check_index_compatibility(es)
     actions = []
     sources = {}
     for chunk in chunks:

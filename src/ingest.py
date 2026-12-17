@@ -58,6 +58,7 @@ class Document:
     pages: Optional[list[Page]]          # None для md/docx
     sections: list[Section]
     text: str                            # полный очищенный текст
+    source_id: str = ""
 
 
 # ============================================================

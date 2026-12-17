@@ -85,13 +85,17 @@ def send(filename: str, data: bytes) -> dict:
                         "message": "Не удалось прочитать файл: он повреждён или не подходит по формату "
                                    "либо размеру. Подробности записаны в терминале, "
                                    "где запущен streamlit."}
-            doc = _set_file_name(doc, original_name)  # вернуть .txt вместо .md до нарезки
+            doc = _set_file_name(doc, original_name)
+            # Стабильный идентификатор источника,
+            # не зависящий от временной папки
+            doc.source_id = hashlib.sha256(
+                f"upload:{original_name}".encode("utf-8")
+            ).hexdigest()
             chunks = chunk_document(doc)
-            chunks = [_set_file_name(c, original_name) for c in chunks]  # и у каждого куска
-            # Стабильный идентификатор загруженного источника
-            source_id = hashlib.sha256(f"upload:{original_name}".encode("utf-8")).hexdigest()
-            for chunk in chunks:
-                chunk.source_id = source_id
+            chunks = [
+                _set_file_name(c, original_name)
+                for c in chunks
+            ]
     except Exception:
         _log.exception("Не удалось обработать файл %s", original_name)
         return {"status": "error", "code": "transfer_failed",

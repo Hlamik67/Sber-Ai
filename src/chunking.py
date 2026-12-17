@@ -171,6 +171,7 @@ def _split_by_chars(
     """Режет текст по размеру без перекрытия и потери содержимого."""
     if chunk_size <= 0:
         raise ValueError("Размер чанка должен быть положительным")
+    source_id = _generate_source_id(doc)
     chunks = []
     start = 0
     text_len = len(text)
@@ -208,7 +209,8 @@ def _split_by_chars(
             chunk_id = _generate_chunk_id(
                 doc.file_hash,
                 chunk_text,
-                start_offset + actual_start
+                start_offset + actual_start,
+                source_id
             )
             chunks.append(Chunk(
                 chunk_id=chunk_id,
@@ -219,7 +221,7 @@ def _split_by_chars(
                 page_number=page_number,
                 start_char=start_offset + actual_start,
                 end_char=start_offset + actual_end,
-                source_id = _generate_source_id(doc)
+                source_id=source_id
             ))
 
         # Следующий фрагмент начинается там,
@@ -243,6 +245,8 @@ def _clean_text(text: str) -> str:
 
 def _generate_source_id(doc: Document) -> str:
     """Стабильный идентификатор источника документа."""
+    if doc.source_id:
+        return doc.source_id
     path = Path(doc.file_path).resolve()
     try:
         relative_path = path.relative_to(config.BASE_DIR.resolve())
@@ -252,7 +256,8 @@ def _generate_source_id(doc: Document) -> str:
     return hashlib.sha256(source.encode("utf-8")).hexdigest()
 
 
-def _generate_chunk_id(file_hash: str, text: str, position: int) -> str:
-    raw_id = f"{file_hash}:{position}:{text}"
-    return hashlib.sha256(raw_id.encode('utf-8')).hexdigest()[:16]
+def _generate_chunk_id(file_hash: str, text: str, position: int, source_id: str) -> str:
+    """Стабильный идентификатор чанка с учётом источника."""
+    raw_id = f"{source_id}:{file_hash}:{position}:{text}"
+    return hashlib.sha256(raw_id.encode("utf-8")).hexdigest()[:16]
 
