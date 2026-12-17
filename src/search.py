@@ -120,15 +120,19 @@ def load_embeddings():
     # МЕНЯЕМ 1000 НА 10000, чтобы захватить все куски
     response = es.search(index=config.ES_INDEX_NAME, body={"query": {"match_all": {}}, "size": 10000})
     
+    temp_chunks = []
     texts_to_embed = []
     for hit in response["hits"]["hits"]:
         source = hit["_source"]
-        _chunks_data.append(source)
+        temp_chunks.append(source)
         texts_to_embed.append(f"passage: {source['text']}")
-        
-    print(f"Найдено чанков: {len(_chunks_data)}. Вычисление эмбеддингов...")
+
+    print(f"Найдено чанков: {len(temp_chunks)}. Вычисление эмбеддингов...")
     model = get_semantic_model()
     embeddings = model.encode(texts_to_embed, normalize_embeddings=True)
+
+    # Записываем в глобальные переменные только после успешного encode
+    _chunks_data = temp_chunks
     _chunks_embeddings = np.array(embeddings)
     print("Эмбеддинги готовы")
 def reset_semantic_cache():

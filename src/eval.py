@@ -73,10 +73,9 @@ def check_index_ids(questions):
         if missing:
             unique_missing = {cid for _, _, cid in missing}
             print(f"\n[КРИТИЧЕСКАЯ ОШИБКА] Проблемных вопросов: {len(missing)}; уникальных отсутствующих ID: {len(unique_missing)}")
-            print("Причина: различия окончаний строк (CRLF/LF) влияют на хеш файла и, следовательно, на chunk_id.")
-            print("Оценка остановлена. Файл report/eval_metrics.md не изменён.\n")
+            print("Причина: эталонные chunk_id отсутствуют в текущем индексе (возможные причины: несовпадение формата строк, переиндексация, изменение состава корпуса).")            print("Оценка остановлена. Файл report/eval_metrics.md не изменён.\n")
             for num, question, cid in missing:
-                print(f"  - Вопрос №{num}: '{question[:60]}...' -> отсутствует ID: {cid}")
+                print(f"  - Вопрос №{num}: '{question}' -> отсутствует ID: {cid}")
             sys.exit(1)
 
         return True
