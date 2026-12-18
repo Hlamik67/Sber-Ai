@@ -21,6 +21,7 @@ import logging
 import re
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import streamlit as st
@@ -57,12 +58,26 @@ TOP_K = 5  # сколько кандидатов берет связка; сот
 # ---------------------------------------------------------------------------
 # Логика: загрузка и поиск
 # ---------------------------------------------------------------------------
+def _refresh_index(attempts: int = 2) -> bool:
+    """Просим Elasticsearch обновить поиск сразу. Сбой повторяем один раз; True, если обновилось."""
+    for n in range(1, attempts + 1):
+        try:
+            get_es_client().indices.refresh(index=config.ES_INDEX_NAME)
+            return True
+        except Exception:
+            _log.exception("Не удалось обновить индекс после записи (попытка %d из %d)", n, attempts)
+            if n < attempts:
+                time.sleep(0.5)
+    return False
+
+
 def send(filename: str, data: bytes) -> dict:
     """Файл -> ingest_file -> chunk_document -> index_chunks -> формат экрана.
 
     Успех:  {"status": "ok", "filename": str, "index_error": str | None,
              "chunks": [{chunk_id, text, section, page}]}
-            index_error заполнен, если куски нарезались, но в базу не сохранились.
+            index_error заполнен, если куски нарезались, но в базу не сохранились (или не полностью);
+            cache_error заполнен, если куски записаны, но поиск по ним обновить не удалось.
     Ошибка: {"status": "error", "code": str, "message": str}
     """
     name = Path(filename).name
@@ -92,10 +107,14 @@ def send(filename: str, data: bytes) -> dict:
                 f"upload:{original_name}".encode("utf-8")
             ).hexdigest()
             chunks = chunk_document(doc)
-            chunks = [
-                _set_file_name(c, original_name)
-                for c in chunks
-            ]
+            chunks = [_set_file_name(c, original_name) for c in chunks]
+            if any(c.file_name != original_name for c in chunks):
+                raise FileNameError("У части фрагментов осталось чужое имя файла")
+    except FileNameError:
+        _log.exception("Не удалось сохранить исходное имя файла %s", original_name)
+        return {"status": "error", "code": "name_failed",
+                "message": "Не удалось сохранить исходное имя файла. Файл не загружен, чтобы в источнике ответа "
+                           "не оказалось неверное имя. Подробности записаны в терминале, где запущен streamlit."}
     except Exception:
         _log.exception("Не удалось обработать файл %s", original_name)
         return {"status": "error", "code": "transfer_failed",
@@ -104,26 +123,38 @@ def send(filename: str, data: bytes) -> dict:
 
     # Кладем куски в Elasticsearch. Если база недоступна, куски все равно возвращаем,
     # но с явной ошибкой: по плану недели они должны лежать в базе.
-    index_error = None
+    index_error = None  # фрагменты не записаны (или записаны не полностью)
+    cache_error = None  # фрагменты записаны, но поиск по ним обновить не удалось
     if chunks:
+        may_be_written = False  # могли ли фрагменты уже оказаться в базе
         try:
             index_chunks(chunks)
-            # Elasticsearch обновляет поиск раз в секунду: просим обновить сразу,
-            # чтобы только что загруженный файл был виден и в поиске, и в строке «В базе сейчас».
-            get_es_client().indices.refresh(index=config.ES_INDEX_NAME)
-            reset_semantic_cache()  # чтобы новый файл искался и по смыслу
+            may_be_written = True
         except ESConnectionError:
             index_error = ("База недоступна: фрагменты не сохранены. Проверьте, что Elasticsearch запущен "
                            "(docker compose up -d), и отправьте файл снова.")
         except Exception:
             _log.exception("Не удалось сохранить фрагменты в базу")
-            index_error = ("Не удалось сохранить фрагменты в базу. Повторите загрузку. "
+            may_be_written = True  # index_chunks мог записать часть до сбоя, например при удалении старых версий
+            index_error = ("Не удалось полностью сохранить фрагменты в базу. Повторите загрузку. "
                            "Подробности записаны в терминале, где запущен streamlit.")
+        if may_be_written:
+            # Что бы ни случилось с обновлением, кэш поиска по смыслу сбрасываем: иначе он останется
+            # со старым составом базы, и новый документ не найдётся по смыслу.
+            refreshed = _refresh_index()
+            if not reset_semantic_cache():
+                cache_error = ("Фрагменты записаны в базу, но поиск по смыслу обновить не удалось: новый документ "
+                               "может не находиться по смыслу. Перезапустите приложение и повторите вопрос.")
+            elif not refreshed and index_error is None:
+                cache_error = ("Фрагменты записаны в базу, но принудительно обновить поиск не удалось: документ "
+                               "может появиться в поиске с задержкой в несколько секунд. Если он не находится, "
+                               "повторите вопрос чуть позже.")
 
     return {
         "status": "ok",
         "filename": filename,
         "index_error": index_error,
+        "cache_error": cache_error,
         "chunks": [
             {
                 "chunk_id": c.chunk_id,
@@ -144,22 +175,30 @@ def _section(path) -> str:
     return " / ".join(str(p).strip() for p in (path or []) if str(p).strip())
 
 
+class FileNameError(RuntimeError):
+    """Загруженному файлу не удалось вернуть исходное имя (иначе в источнике появилось бы чужое имя)."""
+
+
 def _set_file_name(obj, file_name: str):
     """Вернуть документу или куску исходное имя файла (например, .txt вместо подставленного .md).
 
     Идентификаторы и нарезку не трогаем: меняется только имя, которое увидит сотрудник.
-    Если объект нельзя изменить (замороженный dataclass), возвращаем его копию с новым именем."""
-    if not hasattr(obj, "file_name") or obj.file_name == file_name:
+    Если объект нельзя изменить (замороженный dataclass), берём его копию с новым именем.
+    Если имя вернуть не получилось, это ошибка (FileNameError): молча продолжать нельзя."""
+    if not hasattr(obj, "file_name"):
+        raise FileNameError(f"У объекта {type(obj).__name__} нет поля file_name")
+    if obj.file_name == file_name:
         return obj
     try:
         obj.file_name = file_name
-        return obj
     except Exception:
         try:
-            return dataclasses.replace(obj, file_name=file_name)
-        except Exception:
-            _log.exception("Не удалось вернуть исходное имя файла %s", file_name)
-            return obj
+            obj = dataclasses.replace(obj, file_name=file_name)
+        except Exception as e2:
+            raise FileNameError(f"Не удалось вернуть имя файла {file_name}") from e2
+    if obj.file_name != file_name:
+        raise FileNameError(f"Имя файла осталось {obj.file_name!r} вместо {file_name!r}")
+    return obj
 
 
 # Способы поиска. Экран сотрудника ВСЕГДА использует связку ("hybrid") и способ не выбирает:
@@ -183,14 +222,15 @@ def ask(question: str, method: str = "hybrid", top_k: int = TOP_K) -> dict:
     """
     if method not in METHODS:
         raise ValueError(f"Неизвестный способ поиска: {method}")
+    if not isinstance(top_k, int) or isinstance(top_k, bool) or top_k < 1:
+        raise ValueError(f"top_k должен быть целым числом больше нуля, получено: {top_k!r}")
     try:
         found = METHODS[method][1](question, top_k)
     except Exception as e:
         return {"status": "error", "code": "search_failed",
                 "message": f"Поиск не сработал ({type(e).__name__}: {e})."}
-    return {
-        "status": "ok",
-        "results": [
+    try:
+        results = [
             {
                 "chunk_id": r.chunk_id,
                 "text": r.text,
@@ -200,8 +240,12 @@ def ask(question: str, method: str = "hybrid", top_k: int = TOP_K) -> dict:
                 "score": r.score,
             }
             for r in found
-        ],
-    }
+        ]
+    except Exception as e:  # поиск вернул что-то неожиданное (нет поля, не тот тип)
+        _log.exception("Не удалось разобрать результаты поиска")
+        return {"status": "error", "code": "bad_results",
+                "message": f"Результаты поиска не удалось разобрать ({type(e).__name__}: {e})."}
+    return {"status": "ok", "results": results}
 
 
 def process_upload(uploaded) -> dict:
@@ -210,7 +254,8 @@ def process_upload(uploaded) -> dict:
 
     failed=True значит, что выбранный файл не попал в базу. stage говорит, на каком шаге:
     "read"  - файл не прочитался / не нарезался / не принят (пустой, слишком большой);
-    "index" - файл прочитан и нарезан, но в базу не записался.
+    "index" - файл прочитан и нарезан, но в базу не записался (или записался не полностью);
+    "cache" - фрагменты записаны, но поиск по ним обновить не удалось (failed при этом False).
     Это нужно, чтобы потом объяснить пустой ответ на вопрос."""
     if uploaded is None:
         return {"messages": [("error", "Файл не выбран. Выберите документ и нажмите «Отправить».")],
@@ -249,7 +294,12 @@ def process_upload(uploaded) -> dict:
                 "chunks": [], "failed": True, "stage": "read", "filename": filename}
     if res.get("index_error"):
         messages = [("info", f"Получено фрагментов: {len(chunks)}"), ("error", res["index_error"])]
+        if res.get("cache_error"):
+            messages.append(("warning", res["cache_error"]))
         failed, stage = True, "index"
+    elif res.get("cache_error"):  # записано, но поиск не обновлён: полным успехом не считаем
+        messages = [("info", f"Получено фрагментов: {len(chunks)}"), ("warning", res["cache_error"])]
+        failed, stage = False, "cache"
     else:
         messages = [("success", f"Готово: получено фрагментов — {len(chunks)}, сохранено в базе.")]
         failed, stage = False, None
@@ -272,6 +322,11 @@ REASONS = {
         "level": "error", "tag": "База", "title": "База недоступна",
         "message": "Поиск не смог обратиться к базе. Проверьте, что Elasticsearch запущен "
                    "(docker compose up -d), и повторите вопрос.",
+    },
+    "diagnosis_failed": {
+        "level": "warning", "tag": "Проверка", "title": "Причину определить не удалось",
+        "message": "Поиск ничего не нашёл, но выяснить причину не получилось: база не ответила на проверку. "
+                   "Повторите вопрос чуть позже.",
     },
     "search_failed": {
         "level": "error", "tag": "Поиск", "title": "Поиск не сработал",
@@ -314,8 +369,10 @@ for _code, _reason in REASONS.items():
     _reason["code"] = _code
 
 
-def _words_reason(es, index: str, question: str) -> str:
-    """no_common_words: в базе нет ни одного слова вопроса; partial_words: слова есть, но не вместе."""
+def _words_reason(es, index: str, question: str) -> str | None:
+    """no_common_words: в базе нет ни одного слова вопроса; partial_words: слова есть, но не вместе.
+    None, если проверить не удалось (analyze или count завершились ошибкой): тогда нельзя утверждать,
+    что слов вопроса в документах нет."""
     try:
         tokens = es.indices.analyze(index=index, analyzer="russian", text=question)["tokens"]
         terms = list(dict.fromkeys(t["token"] for t in tokens))[:10]
@@ -324,6 +381,7 @@ def _words_reason(es, index: str, question: str) -> str:
                 return "partial_words"
     except Exception:
         _log.exception("Не удалось разобрать слова вопроса")
+        return None
     return "no_common_words"
 
 
@@ -355,20 +413,27 @@ def diagnose_empty(question: str, last_upload: dict | None) -> dict:
             return REASONS["index_missing"]
         if total == 0:
             return REASONS["db_empty"]
-        return REASONS[_words_reason(es, index, question)]
+        reason = _words_reason(es, index, question)
+        return REASONS[reason] if reason else REASONS["diagnosis_failed"]
+    except ESConnectionError:
+        _log.exception("База не ответила при определении причины пустого результата")
+        return REASONS["db_unavailable"]
     except Exception:
         _log.exception("Не удалось определить причину пустого результата")
-        return REASONS["db_unavailable"]
+        return REASONS["diagnosis_failed"]
 
 
-def reset_semantic_cache() -> None:
+def reset_semantic_cache() -> bool:
     """Поиск по смыслу (Лиза К) считает векторы кусков один раз за запуск и потом не видит
     новые файлы. После загрузки просим его сбросить кэш (функция Лизы К в search.py),
-    чтобы новый документ искался и по смыслу."""
+    чтобы новый документ искался и по смыслу. Возвращает True, если кэш сброшен: при сбое экран
+    не должен сообщать об успешной загрузке."""
     try:
         search_module.reset_semantic_cache()
+        return True
     except Exception:
         _log.exception("Не удалось сбросить кэш поиска по смыслу")
+        return False
 
 
 def diagnose_failure() -> dict:
@@ -803,6 +868,50 @@ def _check_ids(rows: list) -> None:
                            f"Таблица не строится: она показала бы не качество поиска, а несовпадение номеров.\n{lines}")
 
 
+QA_REQUIRED = ("question", "chunk_id", "scenario", "wording")
+
+
+def _load_qa(qa_path: str) -> list:
+    """Читает qa.jsonl и проверяет его: файл есть и не пуст, каждая строка это JSON-объект,
+    обязательные поля заполнены, вопрос и chunk_id корректные. Все найденные ошибки показываем
+    сразу (с номерами строк), а не по одной. Как и в src/eval.py: BOM и строки с # пропускаем."""
+    path = Path(qa_path)
+    if not path.is_file():
+        raise RuntimeError(f"Файл с вопросами не найден: {qa_path}")
+    try:
+        lines = path.read_text(encoding="utf-8-sig").splitlines()
+    except UnicodeDecodeError as e:
+        raise RuntimeError(f"Файл с вопросами не читается как UTF-8: {qa_path} ({e})") from e
+    rows, errors = [], []
+    for num, line in enumerate(lines, 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            errors.append(f"строка {num}: неверный JSON")
+            continue
+        if not isinstance(row, dict):
+            errors.append(f"строка {num}: запись не является объектом")
+            continue
+        for field in QA_REQUIRED:
+            value = row.get(field)
+            if not isinstance(value, str) or not value.strip():
+                errors.append(f"строка {num}: поле «{field}» отсутствует или пустое")
+        chunk_id = row.get("chunk_id")
+        if isinstance(chunk_id, str) and any(ch.isspace() for ch in chunk_id):
+            errors.append(f"строка {num}: в chunk_id есть пробелы")
+        rows.append(row)
+    if errors:
+        more = f"\n  … и ещё {len(errors) - 10}" if len(errors) > 10 else ""
+        raise RuntimeError(f"В файле вопросов {qa_path} найдены ошибки ({len(errors)}):\n  "
+                           + "\n  ".join(errors[:10]) + more)
+    if not rows:
+        raise RuntimeError(f"Файл с вопросами пуст: {qa_path}")
+    return rows
+
+
 def run_check(qa_path: str = "data/qa.jsonl", top_k: int = 5,
               methods: tuple = ("words", "semantic", "hybrid"), out_path: str | None = None) -> dict:
     """Прогоняет вопросы из qa.jsonl через каждый способ поиска отдельно.
@@ -812,8 +921,12 @@ def run_check(qa_path: str = "data/qa.jsonl", top_k: int = 5,
     Это быстрая проверка поверх того же кода поиска, который вызывает экран. Официальные
     метрики для отчёта (precision@k, recall) считает src/eval.py Лизы К.
     """
-    rows = [json.loads(line) for line in Path(qa_path).read_text(encoding="utf-8-sig").splitlines()
-            if line.strip() and not line.strip().startswith("#")]
+    if not isinstance(top_k, int) or isinstance(top_k, bool) or top_k < 1:
+        raise RuntimeError(f"top_k должен быть целым числом больше нуля, получено: {top_k!r}")
+    unknown = [m for m in methods if m not in METHODS]
+    if unknown:
+        raise RuntimeError(f"Неизвестные способы поиска: {', '.join(unknown)}")
+    rows = _load_qa(qa_path)
     _check_ids(rows)
     report: dict = {m: [] for m in methods}
     for m in methods:
@@ -821,7 +934,7 @@ def run_check(qa_path: str = "data/qa.jsonl", top_k: int = 5,
             res = ask(row["question"], method=m, top_k=top_k)
             if res["status"] != "ok":
                 raise RuntimeError(f"Способ «{METHODS[m][0]}» не сработал на вопросе: {row['question']}")
-            ids = [r["chunk_id"] for r in res["results"]]
+            ids = [r["chunk_id"] for r in res["results"]][:top_k]  # Hit@K считаем только по первым K
             report[m].append({**row, "found_ids": ids,
                               "hit_1": bool(ids) and ids[0] == row["chunk_id"],
                               "hit_k": row["chunk_id"] in ids})
@@ -867,6 +980,8 @@ def cli(argv: list | None = None) -> None:
                         help="какие способы запускать через запятую: words, semantic, hybrid")
     parser.add_argument("--out", default=None, help="сохранить подробный результат в JSON-файл")
     args = parser.parse_args(argv)
+    if args.top_k < 1:
+        parser.error("--top-k должен быть целым числом больше нуля")
     methods = tuple(m.strip() for m in args.methods.split(",") if m.strip())
     unknown = [m for m in methods if m not in METHODS]
     if unknown:
