@@ -430,61 +430,124 @@ def _remove_pdf_headers_footers(pages_data: list[Page]) -> None:
         page.text = "\n".join(new_lines).strip()
 
 def _extract_pdf(path: Path, file_hash: str) -> Document:
-    """Извлечь текст из PDF, обрабатывая колонки и заголовки."""
-    doc = pymupdf.open(str(path))
+    """Извлечь текст PDF с сохранением страниц и разделов."""
     pages_data: list[Page] = []
     sections: list[Section] = []
 
-    # Будем хранить путь разделов сквозным образом через страницы
-    current_section_path: list[str] = []
+    current_stack = []
+    prepared_pages = []
+    heading_sizes = set()
+
     used_ocr = False
 
-    for page_num, page in enumerate(doc, start=1):
-        # 1. Извлекаем блоки с координатами
-        blocks = _extract_pdf_blocks(page)
+    with pymupdf.open(str(path)) as doc:
 
-        # 2. Сортируем блоки с учетом колонок
-        sorted_blocks = _sort_pdf_blocks_by_columns(blocks, page.rect.width)
+        # 1. Извлекаем строки и определяем заголовки
+        for page_num, page in enumerate(doc, start=1):
+            blocks = _extract_pdf_blocks(page)
 
-        page_text_lines = []
-
-        # 3. Собираем текст страницы и ищем заголовки
-        for block in sorted_blocks:
-            text = block["text"].strip()
-            if not text:
-                continue
-
-            # Эвристика заголовка
-            if _is_pdf_heading(block, blocks):
-                # Уровень: если предыдущий раздел был на этой же странице,
-                # возможно это подзаголовок. Но для простоты ставим 1.
-                level = 1
-                sections.append(Section(level=level, title=text, page_number=page_num))
-                current_section_path = [text]
-
-            page_text_lines.append(text)
-
-        page_text = "\n".join(page_text_lines)
-
-        # TODO: Здесь позже добавим проверку на скан и OCR
-        # if _page_needs_ocr(page_text):
-        #     page_text = _ocr_page(page)
-        #     used_ocr = True
-
-        pages_data.append(
-            Page(
-                page_number=page_num,
-                text=page_text,
-                section_path=list(current_section_path)  # копия текущего пути
+            sorted_blocks = _sort_pdf_blocks_by_columns(
+                blocks,
+                page.rect.width
             )
+
+            for block in sorted_blocks:
+                block["is_heading"] = _is_pdf_heading(
+                    block,
+                    blocks
+                )
+
+                if block["is_heading"]:
+                    heading_sizes.add(
+                        round(block["font_size"], 2)
+                    )
+
+            prepared_pages.append(
+                (page_num, sorted_blocks)
+            )
+
+        # 2. Определяем уровни заголовков
+        sorted_sizes = sorted(
+            heading_sizes,
+            reverse=True
         )
 
-    # _remove_pdf_headers_footers(pages_data)
-    # Эвристическое удаление колонтитулов отключено,
-    # чтобы избежать потери полезных данных.
+        heading_levels = {
+            size: level
+            for level, size in enumerate(
+                sorted_sizes,
+                start=1
+            )
+        }
 
-    # Собираем полный текст
-    full_text = "\n\n".join(p.text for p in pages_data)
+        # 3. Собираем страницы и структуру документа
+        for page_num, blocks in prepared_pages:
+
+            page_text_lines = []
+
+            # Путь раздела на момент начала страницы
+            page_section_path = [
+                title for _, title in current_stack
+            ]
+
+            for block in blocks:
+                text = block["text"].strip()
+
+                if not text:
+                    continue
+
+                if block["is_heading"]:
+                    size = round(
+                        block["font_size"],
+                        2
+                    )
+
+                    level = heading_levels[size]
+
+                    sections.append(
+                        Section(
+                            level=level,
+                            title=text,
+                            page_number=page_num
+                        )
+                    )
+
+                    current_stack = [
+                        (saved_level, saved_title)
+                        for saved_level, saved_title
+                        in current_stack
+                        if saved_level < level
+                    ]
+
+                    current_stack.append(
+                        (level, text)
+                    )
+
+                    if not page_text_lines:
+                        page_section_path = [
+                            title
+                            for _, title in current_stack
+                        ]
+
+                page_text_lines.append(text)
+
+            page_text = "\n".join(page_text_lines)
+
+            pages_data.append(
+                Page(
+                    page_number=page_num,
+                    text=page_text,
+                    section_path=page_section_path
+                )
+            )
+
+    # Колонтитулы не удаляем,
+    # чтобы избежать потери полезного текста.
+
+    full_text = "\n\n".join(
+        page.text for page in pages_data
+    )
+
     full_text = _clean_text(full_text)
 
     return Document(
@@ -501,34 +564,46 @@ def _extract_pdf(path: Path, file_hash: str) -> Document:
         },
         pages=pages_data,
         sections=sections,
-        text=full_text,
+        text=full_text
     )
 
 
 def _extract_pdf_blocks(page: pymupdf.Page) -> list[dict]:
-    """Достать блоки текста с координатами."""
+    """Извлечь строки PDF с координатами и форматированием."""
     blocks = []
-    # get_text("dict") дает словари с bbox (координатами) и шрифтами
+
     for block in page.get_text("dict")["blocks"]:
-        if block["type"] != 0:  # 0 = текст, 1 = картинка (картинки игнорируем)
+        if block["type"] != 0:
             continue
 
-        block_text = []
-        max_font_size = 0
-
         for line in block["lines"]:
-            for span in line["spans"]:
-                block_text.append(span["text"])
-                if span["size"] > max_font_size:
-                    max_font_size = span["size"]
+            spans = [
+                span for span in line["spans"]
+                if span["text"].strip()
+            ]
 
-        text = "".join(block_text).strip()
-        if text:
+            if not spans:
+                continue
+
+            text = "".join(
+                span["text"] for span in line["spans"]
+            ).strip()
+
+            if not text:
+                continue
+
             blocks.append({
                 "text": text,
-                "bbox": block["bbox"],  # (x0, y0, x1, y1)
-                "font_size": max_font_size
+                "bbox": line["bbox"],
+                "font_size": max(
+                    span["size"] for span in spans
+                ),
+                "is_bold": all(
+                    bool(span["flags"] & 16)
+                    for span in spans
+                )
             })
+
     return blocks
 
 
@@ -570,39 +645,50 @@ def _sort_pdf_blocks_by_columns(blocks: list[dict], page_width: float) -> list[d
     return all_blocks
 
 
-def _is_pdf_heading(block: dict, all_blocks: list[dict]) -> bool:
-    """Эвристика: заголовок, если шрифт больше среднего, текст короткий и не заканчивается точкой."""
-    if not all_blocks:
-        return False
+def _is_pdf_heading(
+    block: dict,
+    all_blocks: list[dict]
+) -> bool:
+    """Определить заголовок по размеру и оформлению текста."""
+    from collections import Counter
 
-    sizes = [b["font_size"] for b in all_blocks if b["font_size"] > 0]
+    sizes = Counter()
+
+    for item in all_blocks:
+        if item["font_size"] > 0:
+            size = round(item["font_size"], 2)
+            sizes[size] += len(item["text"])
+
     if not sizes:
         return False
 
-    sizes.sort()
-    median_size = sizes[len(sizes) // 2]
+    body_size = sizes.most_common(1)[0][0]
 
     text = block["text"].strip()
 
-    # 1. Текст не должен быть слишком длинным
-    is_short = len(text) < 80
+    is_short = 0 < len(text) < 100
 
-    # 2. Шрифт заметно крупнее
-    is_big_font = block["font_size"] >= median_size * 1.1  # Снизили порог с 1.15 до 1.1
+    is_big_font = (
+        block["font_size"] >= body_size * 1.1
+    )
 
-    # 3. Текст не заканчивается на точку, запятую или тире (обычно заголовки так не заканчиваются)
-    no_punctuation_end = not text.endswith(('.', ',', ';', ':'))
+    is_bold = block.get("is_bold", False)
 
-    return is_short and is_big_font and no_punctuation_end
+    no_punctuation_end = not text.endswith(
+        (".", ",", ";", ":")
+    )
 
-    # Медианный размер шрифта на странице
-    sizes.sort()
-    median_size = sizes[len(sizes) // 2]
-
-    # Проверяем, что текст не слишком длинный (заголовки короткие)
-    is_short = len(block["text"]) < 100
-
-    return block["font_size"] >= median_size * config.PDF_HEADING_SIZE_FACTOR and is_short
+    return (
+        is_short
+        and no_punctuation_end
+        and (
+            is_big_font
+            or (
+                is_bold
+                and block["font_size"] >= body_size
+            )
+        )
+    )
 
 
 # ============================================================

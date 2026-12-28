@@ -29,38 +29,190 @@ def chunk_document(
     doc: Document,
     chunk_size: int = CHUNK_SIZE,
 ) -> list[Chunk]:
-    """Разбить документ на куски, уважая границы страниц и разделов.
-    Перекрытие (overlap) убрано по требованию.
-    """
+    """Разбить документ с учётом страниц и разделов."""
     chunks: list[Chunk] = []
     global_char_offset = 0
-    if chunk_size <= 0:
-        raise ValueError("Размер чанка должен быть положительным")
-    if doc.pages:
-        # --- Ветка для PDF (постранично, без перекрытия) ---
-        valid_pages = []
-        for page in doc.pages:
-            clean_text = _clean_text(page.text)
-            if clean_text.strip():
-                valid_pages.append((page, clean_text))
 
-        for page, page_text in valid_pages:
-            page_chunks = _split_by_chars(
-                text=page_text,
-                chunk_size=chunk_size,
-                doc=doc,
-                section_path=page.section_path,
-                page_number=page.page_number,
-                start_offset=global_char_offset
+    if chunk_size <= 0:
+        raise ValueError(
+            "Размер чанка должен быть положительным"
+        )
+
+    if doc.pages:
+        current_stack = []
+
+        for page in doc.pages:
+            page_text = _clean_text(page.text)
+
+            if not page_text.strip():
+                continue
+
+            page_chunks, current_stack = (
+                _split_pdf_page_by_sections(
+                    text=page_text,
+                    doc=doc,
+                    chunk_size=chunk_size,
+                    page_number=page.page_number,
+                    page_section_path=page.section_path,
+                    start_offset=global_char_offset,
+                    current_stack=current_stack
+                )
             )
+
             chunks.extend(page_chunks)
+
             global_char_offset += len(page_text) + 2
+
     else:
-        # --- Ветка для MD и DOCX (режем по заголовкам!) ---
         clean_text = _clean_text(doc.text)
-        chunks = _split_by_sections(clean_text, doc, chunk_size)
+
+        chunks = _split_by_sections(
+            clean_text,
+            doc,
+            chunk_size
+        )
 
     return chunks
+
+
+def _split_pdf_page_by_sections(
+    text: str,
+    doc: Document,
+    chunk_size: int,
+    page_number: int,
+    page_section_path: list[str],
+    start_offset: int,
+    current_stack: list[tuple[int, str]]
+) -> tuple[list[Chunk], list[tuple[int, str]]]:
+    """Разбить страницу PDF по внутренним разделам."""
+    chunks = []
+    header_positions = []
+
+    # 1. Выбираем заголовки текущей страницы
+    page_sections = [
+        section
+        for section in doc.sections
+        if section.page_number == page_number
+    ]
+
+    # 2. Определяем позиции заголовков
+    search_start = 0
+
+    for section in page_sections:
+        pattern = re.compile(
+            r"^"
+            + re.escape(section.title.strip())
+            + r"[ \t]*$",
+            re.MULTILINE
+        )
+
+        match = pattern.search(
+            text,
+            search_start
+        )
+
+        if match:
+            header_positions.append(
+                (
+                    match.start(),
+                    section.level,
+                    section.title
+                )
+            )
+
+            search_start = match.end()
+
+    # 3. Восстанавливаем путь раздела,
+    # если он ещё не был определён
+    if not current_stack and page_section_path:
+        current_stack = [
+            (level, title)
+            for level, title in enumerate(
+                page_section_path,
+                start=1
+            )
+        ]
+
+    # 4. Страница без новых заголовков
+    if not header_positions:
+        section_path = [
+            title for _, title in current_stack
+        ]
+
+        if not section_path:
+            section_path = page_section_path
+
+        chunks = _split_by_chars(
+            text=text,
+            chunk_size=chunk_size,
+            doc=doc,
+            section_path=section_path,
+            page_number=page_number,
+            start_offset=start_offset
+        )
+
+        return chunks, current_stack
+
+    # 5. Сохраняем текст перед первым заголовком
+    first_header_pos = header_positions[0][0]
+
+    if first_header_pos > 0:
+        intro_text = text[:first_header_pos]
+
+        chunks.extend(
+            _split_by_chars(
+                text=intro_text,
+                chunk_size=chunk_size,
+                doc=doc,
+                section_path=[
+                    title
+                    for _, title in current_stack
+                ],
+                page_number=page_number,
+                start_offset=start_offset
+            )
+        )
+
+    # 6. Нарезаем каждый раздел отдельно
+    for i, (pos, level, title) in enumerate(
+        header_positions
+    ):
+        current_stack = [
+            (saved_level, saved_title)
+            for saved_level, saved_title
+            in current_stack
+            if saved_level < level
+        ]
+
+        current_stack.append(
+            (level, title)
+        )
+
+        end = (
+            header_positions[i + 1][0]
+            if i + 1 < len(header_positions)
+            else len(text)
+        )
+
+        section_text = text[pos:end]
+
+        section_path = [
+            saved_title
+            for _, saved_title in current_stack
+        ]
+
+        chunks.extend(
+            _split_by_chars(
+                text=section_text,
+                chunk_size=chunk_size,
+                doc=doc,
+                section_path=section_path,
+                page_number=page_number,
+                start_offset=start_offset + pos
+            )
+        )
+
+    return chunks, current_stack
 
 
 def _split_by_sections(
