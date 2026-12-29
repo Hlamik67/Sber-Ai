@@ -119,7 +119,7 @@ def load_embeddings():
     es = get_es_client()
     # МЕНЯЕМ 1000 НА 10000, чтобы захватить все куски
     response = es.search(index=config.ES_INDEX_NAME, body={"query": {"match_all": {}}, "size": 10000})
-    
+
     temp_chunks = []
     texts_to_embed = []
     for hit in response["hits"]["hits"]:
@@ -141,18 +141,20 @@ def reset_semantic_cache():
     _chunks_data = []
     _chunks_embeddings = None
     print("Кэш семантического поиска сброшен.")
-def semantic_search(query: str, top_k: int = 5, threshold: float = 0.79) -> list[SearchResult]:
+def semantic_search(query: str, top_k: int = 5, threshold: float = 0.83) -> list[SearchResult]:
     """Поиск по смыслу с порогом отсечения."""
+    if not query.strip():
+        return []
     load_embeddings()
     if len(_chunks_data) == 0:
         return []
 
     model = get_semantic_model()
     query_embedding = model.encode(f"query: {query}", normalize_embeddings=True)
-    
+
     similarities = np.dot(_chunks_embeddings, query_embedding)
     top_indices = np.argsort(similarities)[::-1][:top_k]
-    
+
     # ПРОВЕРКА ПОРОГА (Пункт 1)
     # Если лучший результат ниже порога, значит вопрос не по теме
     if len(top_indices) > 0 and similarities[top_indices[0]] < threshold:
@@ -177,36 +179,36 @@ def hybrid_search(query: str, top_k: int = 5) -> list[SearchResult]:
     """Связка с жестким отсечением мусора."""
     words_results = search(query, top_k=top_k*2)
     sem_results = semantic_search(query, top_k=top_k*2)
-    
+
     # ГЛАВНОЕ ИСПРАВЛЕНИЕ: Если семантика ничего не нашла (или лучший результат ниже порога),
     # значит вопрос не по теме. Возвращаем пустоту.
     if len(sem_results) == 0:
         return []
-    
+
     rrf_scores = {}
     chunk_map = {}
-    k_rrf = 60 
-    
+    k_rrf = 60
+
     # Веса
     weight_words = 1.0
-    weight_sem = 3.0 
-    
+    weight_sem = 3.0
+
     for rank, res in enumerate(words_results):
         rrf_scores[res.chunk_id] = rrf_scores.get(res.chunk_id, 0.0) + weight_words * (1.0 / (k_rrf + rank + 1))
         chunk_map[res.chunk_id] = res
-        
+
     for rank, res in enumerate(sem_results):
         rrf_scores[res.chunk_id] = rrf_scores.get(res.chunk_id, 0.0) + weight_sem * (1.0 / (k_rrf + rank + 1))
         if res.chunk_id not in chunk_map:
             chunk_map[res.chunk_id] = res
-            
+
     sorted_ids = sorted(rrf_scores.keys(), key=lambda x: rrf_scores[x], reverse=True)[:top_k]
-    
+
     final_results = []
     for cid in sorted_ids:
         res = chunk_map[cid]
         res.score = rrf_scores[cid]
         final_results.append(res)
-        
+
     return final_results
 

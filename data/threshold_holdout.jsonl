@@ -1,0 +1,24 @@
+{"question": "Нужно ли заново писать заявление об отсутствии при продлении больничного?", "category": "релевантный", "expected": 1, "split": "holdout"}
+{"question": "Кто обсуждает результаты адаптации на итоговой встрече?", "category": "релевантный", "expected": 1, "split": "holdout"}
+{"question": "Кто согласовывает заявку на получение рабочего монитора?", "category": "релевантный", "expected": 1, "split": "holdout"}
+{"question": "Можно ли пересылать служебные документы через личную почту?", "category": "релевантный", "expected": 1, "split": "holdout"}
+{"question": "Кто согласовывает расходы на платное профессиональное обучение?", "category": "релевантный", "expected": 1, "split": "holdout"}
+{"question": "Когда обращение в техническую поддержку считается критическим?", "category": "релевантный", "expected": 1, "split": "holdout"}
+{"question": "Сколько рабочих дней руководитель рассматривает заявление на удалёнку?", "category": "релевантный", "expected": 1, "split": "holdout"}
+{"question": "Можно ли самостоятельно перейти на удалённую работу?", "category": "релевантный", "expected": 1, "split": "holdout"}
+{"question": "Кто отвечает за сохранность оборудования до его возврата?", "category": "релевантный", "expected": 1, "split": "holdout"}
+{"question": "Как приготовить овощной суп?", "category": "нерелевантный", "expected": 0, "split": "holdout"}
+{"question": "Сколько океанов на Земле?", "category": "нерелевантный", "expected": 0, "split": "holdout"}
+{"question": "Как ухаживать за комнатными растениями?", "category": "нерелевантный", "expected": 0, "split": "holdout"}
+{"question": "Кто изобрёл радио?", "category": "нерелевантный", "expected": 0, "split": "holdout"}
+{"question": "Как рассчитать площадь круга?", "category": "нерелевантный", "expected": 0, "split": "holdout"}
+{"question": "Какой размер премии положен наставнику?", "category": "тематически близкий без ответа", "expected": 0, "split": "holdout"}
+{"question": "Можно ли работать удалённо из другой страны?", "category": "тематически близкий без ответа", "expected": 0, "split": "holdout"}
+{"question": "Сколько стоит замена потерянного пропуска?", "category": "тематически близкий без ответа", "expected": 0, "split": "holdout"}
+{"question": "Какой процент расходов на обучение компенсирует организация?", "category": "тематически близкий без ответа", "expected": 0, "split": "holdout"}
+{"question": "Каков максимальный срок ремонта рабочего ноутбука?", "category": "тематически близкий без ответа", "expected": 0, "split": "holdout"}
+{"question": "Когда это нужно сделать?", "category": "неоднозначный", "expected": 0, "split": "holdout"}
+{"question": "Куда обращаться?", "category": "неоднозначный", "expected": 0, "split": "holdout"}
+{"question": "Кто это согласовывает?", "category": "неоднозначный", "expected": 0, "split": "holdout"}
+{"question": "Что необходимо предоставить?", "category": "неоднозначный", "expected": 0, "split": "holdout"}
+{"question": "Можно ли так поступить?", "category": "неоднозначный", "expected": 0, "split": "holdout"}

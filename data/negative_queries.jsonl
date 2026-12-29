@@ -1,0 +1,45 @@
+{"question": "Какая погода в Лондоне?", "category": "нерелевантный", "expected": 0, "split": "selection"}
+{"question": "Как приготовить шарлотку?", "category": "нерелевантный", "expected": 0, "split": "selection"}
+{"question": "Какой курс доллара завтра?", "category": "нерелевантный", "expected": 0, "split": "selection"}
+{"question": "Кто выиграл чемпионат мира?", "category": "нерелевантный", "expected": 0, "split": "selection"}
+{"question": "Сколько стоит нефть?", "category": "нерелевантный", "expected": 0, "split": "selection"}
+{"question": "Почему небо голубое?", "category": "нерелевантный", "expected": 0, "split": "selection"}
+{"question": "Как выращивать помидоры?", "category": "нерелевантный", "expected": 0, "split": "selection"}
+{"question": "Какая столица Австралии?", "category": "нерелевантный", "expected": 0, "split": "selection"}
+{"question": "Как научиться играть на гитаре?", "category": "нерелевантный", "expected": 0, "split": "selection"}
+{"question": "Кто написал Войну и мир?", "category": "нерелевантный", "expected": 0, "split": "selection"}
+{"question": "Как испечь хлеб?", "category": "нерелевантный", "expected": 0, "split": "selection"}
+{"question": "Сколько спутников у Юпитера?", "category": "нерелевантный", "expected": 0, "split": "selection"}
+{"question": "Как выбрать корм для кошки?", "category": "нерелевантный", "expected": 0, "split": "selection"}
+{"question": "Почему происходит солнечное затмение?", "category": "нерелевантный", "expected": 0, "split": "selection"}
+{"question": "Как перевести текст на испанский?", "category": "нерелевантный", "expected": 0, "split": "selection"}
+{"question": "Сколько дней составляет ежегодный оплачиваемый отпуск?", "category": "тематически близкий без ответа", "expected": 0, "split": "selection"}
+{"question": "Как рассчитываются отпускные?", "category": "тематически близкий без ответа", "expected": 0, "split": "selection"}
+{"question": "Каков размер суточных в командировке?", "category": "тематически близкий без ответа", "expected": 0, "split": "selection"}
+{"question": "Сколько оплачивают за день больничного?", "category": "тематически близкий без ответа", "expected": 0, "split": "selection"}
+{"question": "Как оформить отпуск на Марсе?", "category": "тематически близкий без ответа", "expected": 0, "split": "selection"}
+{"question": "Какова максимальная продолжительность испытательного срока?", "category": "тематически близкий без ответа", "expected": 0, "split": "selection"}
+{"question": "Как начисляется зарплата на испытательном сроке?", "category": "тематически близкий без ответа", "expected": 0, "split": "selection"}
+{"question": "Как часто необходимо менять корпоративный пароль?", "category": "тематически близкий без ответа", "expected": 0, "split": "selection"}
+{"question": "Какой антивирус установлен на рабочих компьютерах?", "category": "тематически близкий без ответа", "expected": 0, "split": "selection"}
+{"question": "Какой марки ноутбуки выдают сотрудникам?", "category": "тематически близкий без ответа", "expected": 0, "split": "selection"}
+{"question": "Какова максимальная стоимость курса обучения?", "category": "тематически близкий без ответа", "expected": 0, "split": "selection"}
+{"question": "Сколько дней в неделю можно работать удалённо?", "category": "тематически близкий без ответа", "expected": 0, "split": "selection"}
+{"question": "Компенсирует ли компания расходы на домашний интернет?", "category": "тематически близкий без ответа", "expected": 0, "split": "selection"}
+{"question": "Какой номер телефона технической поддержки?", "category": "тематически близкий без ответа", "expected": 0, "split": "selection"}
+{"question": "Какой штраф предусмотрен за потерю рабочего ноутбука?", "category": "тематически близкий без ответа", "expected": 0, "split": "selection"}
+{"question": "Когда подавать заявление?", "category": "неоднозначный", "expected": 0, "split": "selection"}
+{"question": "Кому отправить документы?", "category": "неоднозначный", "expected": 0, "split": "selection"}
+{"question": "Сколько дней ждать?", "category": "неоднозначный", "expected": 0, "split": "selection"}
+{"question": "Что нужно согласовать?", "category": "неоднозначный", "expected": 0, "split": "selection"}
+{"question": "Какой номер указать?", "category": "неоднозначный", "expected": 0, "split": "selection"}
+{"question": "Когда нужно сообщить руководителю?", "category": "неоднозначный", "expected": 0, "split": "selection"}
+{"question": "Как получить разрешение?", "category": "неоднозначный", "expected": 0, "split": "selection"}
+{"question": "Что делать после окончания?", "category": "неоднозначный", "expected": 0, "split": "selection"}
+{"question": "Какие бумаги приложить?", "category": "неоднозначный", "expected": 0, "split": "selection"}
+{"question": "Можно ли продлить?", "category": "неоднозначный", "expected": 0, "split": "selection"}
+{"question": "Кто должен подписать?", "category": "неоднозначный", "expected": 0, "split": "selection"}
+{"question": "Как оформить заявку?", "category": "неоднозначный", "expected": 0, "split": "selection"}
+{"question": "Когда будет встреча?", "category": "неоднозначный", "expected": 0, "split": "selection"}
+{"question": "Что делать, если не успел?", "category": "неоднозначный", "expected": 0, "split": "selection"}
+{"question": "Куда передать отчёт?", "category": "неоднозначный", "expected": 0, "split": "selection"}
