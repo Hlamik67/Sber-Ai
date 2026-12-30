@@ -58,6 +58,26 @@ TOP_K = 5  # сколько кандидатов берет связка; сот
 # ---------------------------------------------------------------------------
 # Логика: загрузка и поиск
 # ---------------------------------------------------------------------------
+@st.cache_resource
+def _pending_refresh() -> dict:
+    """Состояние восстановления поиска общее для повторных запусков страницы и сессий."""
+    return {}
+
+
+def _recover_search() -> bool:
+    """Не запускаем поиск по устаревшему кэшу после неудачного обновления."""
+    pending = _pending_refresh()
+    index = config.ES_INDEX_NAME
+    if not pending.get(index):
+        return True
+    refreshed = _refresh_index()
+    cleared = reset_semantic_cache()
+    if refreshed and cleared:
+        pending.pop(index, None)
+        return True
+    return False
+
+
 def _refresh_index(attempts: int = 2) -> bool:
     """Просим Elasticsearch обновить поиск сразу. Сбой повторяем один раз; True, если обновилось."""
     for n in range(1, attempts + 1):
@@ -131,7 +151,9 @@ def send(filename: str, data: bytes) -> dict:
             index_chunks(chunks)
             may_be_written = True
         except ESConnectionError:
-            index_error = ("База недоступна: фрагменты не сохранены. Проверьте, что Elasticsearch запущен "
+            # Соединение могло пропасть уже после частичной записи.
+            may_be_written = True
+            index_error = ("База недоступна: сохранение фрагментов не подтверждено. Проверьте, что Elasticsearch запущен "
                            "(docker compose up -d), и отправьте файл снова.")
         except Exception:
             _log.exception("Не удалось сохранить фрагменты в базу")
@@ -141,10 +163,14 @@ def send(filename: str, data: bytes) -> dict:
         if may_be_written:
             # Что бы ни случилось с обновлением, кэш поиска по смыслу сбрасываем: иначе он останется
             # со старым составом базы, и новый документ не найдётся по смыслу.
+            _pending_refresh()[config.ES_INDEX_NAME] = True
             refreshed = _refresh_index()
-            if not reset_semantic_cache():
+            cleared = reset_semantic_cache()
+            if refreshed and cleared:
+                _pending_refresh().pop(config.ES_INDEX_NAME, None)
+            if not cleared:
                 cache_error = ("Фрагменты записаны в базу, но поиск по смыслу обновить не удалось: новый документ "
-                               "может не находиться по смыслу. Перезапустите приложение и повторите вопрос.")
+                               "может не находиться по смыслу. Повторите вопрос: приложение попробует обновить поиск.")
             elif not refreshed and index_error is None:
                 cache_error = ("Фрагменты записаны в базу, но принудительно обновить поиск не удалось: документ "
                                "может появиться в поиске с задержкой в несколько секунд. Если он не находится, "
@@ -224,6 +250,11 @@ def ask(question: str, method: str = "hybrid", top_k: int = TOP_K) -> dict:
         raise ValueError(f"Неизвестный способ поиска: {method}")
     if not isinstance(top_k, int) or isinstance(top_k, bool) or top_k < 1:
         raise ValueError(f"top_k должен быть целым числом больше нуля, получено: {top_k!r}")
+    if not (question or "").strip():
+        return {"status": "ok", "results": []}
+    if not _recover_search():
+        return {"status": "error", "code": "cache_pending",
+                "message": "Поиск ещё не обновлён. Повторите вопрос чуть позже."}
     try:
         found = METHODS[method][1](question, top_k)
     except Exception as e:
@@ -314,6 +345,11 @@ def process_upload(uploaded) -> dict:
 # свой цвет плашки (level), метка категории (tag) и заголовок (title).
 # ---------------------------------------------------------------------------
 REASONS = {
+    "cache_pending": {
+        "level": "warning", "tag": "Поиск", "title": "Поиск ещё не обновлён",
+        "message": "Не удалось восстановить актуальность поиска после загрузки. "
+                   "Повторите вопрос чуть позже. Если не поможет, перезапустите приложение.",
+    },
     "empty_question": {
         "level": "info", "tag": "Вопрос", "title": "Введите вопрос",
         "message": "Поле вопроса пустое. Напишите вопрос своими словами и нажмите «Найти».",
@@ -486,6 +522,8 @@ def answer_question(question: str, last_upload: dict | None) -> dict:
 
     res = ask(question)
     if res["status"] == "error":
+        if res.get("code") == "cache_pending":
+            return {"status": "error", "results": [], "reason": REASONS["cache_pending"]}
         _log.error("%s", res.get("message"))
         return {"status": "error", "results": [], "reason": diagnose_failure()}
     if not res["results"]:
@@ -784,6 +822,8 @@ def main() -> None:
         if st.button("Отправить", type="primary"):
             st.session_state["upload"] = process_upload(uploaded)
             if uploaded is not None:
+                # После загрузки прежний ответ может относиться к старой версии документа.
+                st.session_state.pop("answer", None)
                 st.session_state["uploader_n"] = st.session_state.get("uploader_n", 0) + 1
                 st.rerun()
 
